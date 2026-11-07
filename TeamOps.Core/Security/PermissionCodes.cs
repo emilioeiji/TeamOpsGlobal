@@ -31,13 +31,14 @@ namespace TeamOps.Core.Security
         public const string PaidLeave = "paidleave";
         public const string Reports = "reports";
         public const string Organization = "organization";
+        public const string Operators = "operators";
         public const string AccessControl = "accesscontrol";
 
         public static IReadOnlyList<string> All { get; } =
         [
             Dashboard, Hikitsugui, Haidai, Presence, Production, SobraDePeca,
             PrCl, FollowUp, Tasks, MasterCard, PaidLeave, Reports,
-            Organization, AccessControl
+            Organization, Operators, AccessControl
         ];
     }
 }

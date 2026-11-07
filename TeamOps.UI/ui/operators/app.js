@@ -8,6 +8,7 @@ let groups = [];
 let sectors = [];
 let editingCodigoFJ = "";
 let currentModalMode = "create";
+let permissions = { create: false, edit: false, delete: false };
 
 const I18N = {
     "pt-BR": {
@@ -227,7 +228,10 @@ function hydrateScreen(payload) {
     shifts = payload.shifts || [];
     groups = payload.groups || [];
     sectors = payload.sectors || [];
+    permissions = { ...permissions, ...(payload.permissions || {}) };
     rows = normalizeRows(payload.rows || []);
+
+    document.getElementById("btnHeaderNovo").classList.toggle("hidden", !permissions.create);
 
     fillSelect("cmbShift", shifts);
     fillSelect("cmbGroup", groups);
@@ -344,8 +348,9 @@ function renderTable(items) {
                 <td>${leaderLabel}</td>
                 <td>${escapeHtml(item.phone || "-")}</td>
                 <td class="actions-cell">
-                    <button class="row-btn row-btn-edit" type="button" data-edit="${escapeHtmlAttr(item.codigoFJ)}">${escapeHtml(t("edit"))}</button>
-                    <button class="row-btn row-btn-delete" type="button" data-delete="${escapeHtmlAttr(item.codigoFJ)}">${escapeHtml(t("delete"))}</button>
+                    ${permissions.edit ? `<button class="row-btn row-btn-edit" type="button" data-edit="${escapeHtmlAttr(item.codigoFJ)}">${escapeHtml(t("edit"))}</button>` : ""}
+                    ${permissions.delete ? `<button class="row-btn row-btn-delete" type="button" data-delete="${escapeHtmlAttr(item.codigoFJ)}">${escapeHtml(t("delete"))}</button>` : ""}
+                    ${!permissions.edit && !permissions.delete ? "—" : ""}
                 </td>
             </tr>
         `;

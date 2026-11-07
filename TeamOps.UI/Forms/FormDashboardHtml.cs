@@ -139,7 +139,7 @@ namespace TeamOps.UI.Forms
                     break;
 
                 case "open:operadores":
-                    if (!_authorization.IsAllowed(_user.Id, ModuleCodes.Organization, PermissionActions.View))
+                    if (!_authorization.IsAllowed(_user.Id, ModuleCodes.Operators, PermissionActions.View))
                         ShowAccessDeniedAsync();
                     else
                         OpenDialog(() => new HTMLFormOperators());
@@ -526,7 +526,7 @@ namespace TeamOps.UI.Forms
         {
             return new
             {
-                operators = CanOpen(ModuleCodes.Organization),
+                operators = CanOpen(ModuleCodes.Operators),
                 reports = CanOpen(ModuleCodes.Reports),
                 presence = CanOpen(ModuleCodes.Presence),
                 haidai = CanOpen(ModuleCodes.Haidai),
@@ -550,7 +550,7 @@ namespace TeamOps.UI.Forms
                 return true;
 
             return action == "open:operadores"
-                && _authorization.IsAllowed(_user.Id, ModuleCodes.Organization, PermissionActions.View);
+                && _authorization.IsAllowed(_user.Id, ModuleCodes.Operators, PermissionActions.View);
         }
 
         private void ShowAccessDenied()

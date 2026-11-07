@@ -15,7 +15,7 @@ public sealed class SchemaV2Tests
         using var conn = context.Factory.CreateOpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT group_concat(Version, ',') FROM (SELECT Version FROM SchemaMigrations ORDER BY Version);";
-        Assert.Equal("1,2,3,4,5,6,7,8,9,10,11,12,13", cmd.ExecuteScalar()?.ToString());
+        Assert.Equal("1,2,3,4,5,6,7,8,9,10,11,12,13,14", cmd.ExecuteScalar()?.ToString());
 
         cmd.CommandText = "PRAGMA foreign_key_check;";
         using var violations = cmd.ExecuteReader();
@@ -61,6 +61,37 @@ public sealed class SchemaV2Tests
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM AccessProfiles;";
         Assert.Equal(6L, cmd.ExecuteScalar());
+    }
+
+    [Fact]
+    public void Gl_CanManageOperatorsWithoutOrganizationAdministration()
+    {
+        using var context = new DatabaseTestContext();
+        using var conn = context.Factory.CreateOpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT EXISTS(
+                SELECT 1 FROM ModulePermissions permission
+                JOIN AccessProfiles profile ON profile.Id = permission.ProfileId
+                WHERE profile.Code = 'GL' AND permission.ModuleCode = @module
+                  AND permission.ActionCode = @action AND permission.IsAllowed = 1
+            );";
+        cmd.Parameters.Add("@module", Microsoft.Data.Sqlite.SqliteType.Text);
+        cmd.Parameters.Add("@action", Microsoft.Data.Sqlite.SqliteType.Text);
+
+        cmd.Parameters["@module"].Value = "operators";
+        cmd.Parameters["@action"].Value = "view";
+        Assert.Equal(1L, cmd.ExecuteScalar());
+        cmd.Parameters["@action"].Value = "create";
+        Assert.Equal(1L, cmd.ExecuteScalar());
+        cmd.Parameters["@action"].Value = "edit";
+        Assert.Equal(1L, cmd.ExecuteScalar());
+        cmd.Parameters["@action"].Value = "delete";
+        Assert.Equal(0L, cmd.ExecuteScalar());
+
+        cmd.Parameters["@module"].Value = "organization";
+        cmd.Parameters["@action"].Value = "view";
+        Assert.Equal(0L, cmd.ExecuteScalar());
     }
 
     [Fact]

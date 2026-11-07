@@ -90,7 +90,8 @@ namespace TeamOps.Data.Db
             new(10, "Sector capabilities", "TeamOps.Data.Migrations.V2_0010_SectorCapabilities.sql"),
             new(11, "Security integrity", "TeamOps.Data.Migrations.V2_0011_SecurityIntegrity.sql"),
             new(12, "Dynamic Haidai display", "TeamOps.Data.Migrations.V2_0012_HaidaiDynamicDisplay.sql"),
-            new(13, "Operator identity and Hikitsugui profile audiences", "TeamOps.Data.Migrations.V2_0013_OperatorIdentityAndHikitsuguiProfiles.sql")
+            new(13, "Operator identity and Hikitsugui profile audiences", "TeamOps.Data.Migrations.V2_0013_OperatorIdentityAndHikitsuguiProfiles.sql"),
+            new(14, "Operator management permission", "TeamOps.Data.Migrations.V2_0014_OperatorManagementPermission.sql")
         ];
 
         private static void DemandCleanOrVersionedDatabase(SqliteConnection conn)

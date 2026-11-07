@@ -108,7 +108,7 @@ namespace TeamOps.UI.Forms
         private void Demand(string action)
         {
             _sessionValidation.DemandCurrent(_currentUser);
-            _authorization.Demand(_currentUser.Id, ModuleCodes.Organization, action);
+            _authorization.Demand(_currentUser.Id, ModuleCodes.Operators, action);
         }
 
         private void LoadInitialData()
@@ -123,7 +123,13 @@ namespace TeamOps.UI.Forms
                 shifts = _shiftRepo.GetAll(),
                 groups = _groupRepo.GetAll(),
                 sectors = _sectorRepo.GetAll().Where(item => authorizedSectorIds.Contains(item.Id)),
-                rows = QueryOperators(conn).ToList()
+                permissions = new
+                {
+                    create = _authorization.IsAllowed(_currentUser.Id, ModuleCodes.Operators, PermissionActions.Create),
+                    edit = _authorization.IsAllowed(_currentUser.Id, ModuleCodes.Operators, PermissionActions.Edit),
+                    delete = _authorization.IsAllowed(_currentUser.Id, ModuleCodes.Operators, PermissionActions.Delete)
+                },
+                rows = QueryOperators(conn, authorizedSectorIds).ToList()
             });
         }
 
@@ -183,6 +189,8 @@ namespace TeamOps.UI.Forms
                 if (_opRepo.GetByCodigoFJ(codigoFJ) == null)
                     throw new InvalidOperationException(L("Operador nao encontrado para atualizacao.", "\u66f4\u65b0\u5bfe\u8c61\u306e\u4f5c\u696d\u8005\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002"));
 
+                DemandExistingOperatorScope(codigoFJ);
+
                 _opRepo.Update(BuildOperator(msg, codigoFJ));
                 _operatorAccess.ProvisionOrUpdate(
                     codigoFJ,
@@ -224,6 +232,8 @@ namespace TeamOps.UI.Forms
                 if (_opRepo.GetByCodigoFJ(codigoFJ) == null)
                     throw new InvalidOperationException(L("Operador nao encontrado para exclusao.", "\u524a\u9664\u5bfe\u8c61\u306e\u4f5c\u696d\u8005\u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002"));
 
+                DemandExistingOperatorScope(codigoFJ);
+
                 if (HasOperatorDependencies(conn, codigoFJ, out var dependencyTable))
                     throw new InvalidOperationException(
                         L(
@@ -259,7 +269,7 @@ namespace TeamOps.UI.Forms
             PostJson(new
             {
                 type = "rows",
-                data = QueryOperators(conn).ToList()
+                data = QueryOperators(conn, _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds).ToList()
             });
         }
 
@@ -353,7 +363,9 @@ namespace TeamOps.UI.Forms
             };
         }
 
-        private static System.Collections.Generic.IEnumerable<dynamic> QueryOperators(System.Data.IDbConnection conn)
+        private static System.Collections.Generic.IEnumerable<dynamic> QueryOperators(
+            System.Data.IDbConnection conn,
+            IReadOnlySet<int> authorizedSectorIds)
         {
             const string sql = @"
                 SELECT
@@ -394,9 +406,42 @@ namespace TeamOps.UI.Forms
                 LEFT JOIN Shifts sh ON sh.Id = o.ShiftId
                 LEFT JOIN Groups g ON g.Id = o.GroupId
                 LEFT JOIN Sectors sc ON sc.Id = o.SectorId
+                WHERE (
+                    EXISTS (
+                        SELECT 1 FROM OperatorSectorAssignments assignment
+                        WHERE assignment.OperatorCodigoFJ = o.CodigoFJ
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM OperatorSectorAssignments assignment
+                        WHERE assignment.OperatorCodigoFJ = o.CodigoFJ
+                          AND assignment.SectorId NOT IN @authorizedSectorIds
+                    )
+                ) OR (
+                    NOT EXISTS (
+                        SELECT 1 FROM OperatorSectorAssignments assignment
+                        WHERE assignment.OperatorCodigoFJ = o.CodigoFJ
+                    )
+                    AND o.SectorId IN @authorizedSectorIds
+                )
                 ORDER BY o.Status DESC, o.NameRomanji;";
 
-            return conn.Query(sql);
+            return conn.Query(sql, new { authorizedSectorIds = authorizedSectorIds.ToArray() });
+        }
+
+        private void DemandExistingOperatorScope(string codigoFJ)
+        {
+            var authorized = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var sectors = _operatorAccess.GetSectors(codigoFJ).Select(item => item.Id).ToArray();
+            if (sectors.Length == 0)
+            {
+                var existing = _opRepo.GetByCodigoFJ(codigoFJ);
+                sectors = existing == null ? [] : [existing.SectorId];
+            }
+
+            if (sectors.Length == 0 || sectors.Any(id => !authorized.Contains(id)))
+                throw new UnauthorizedAccessException(L(
+                    "Operador fora do seu escopo setorial autorizado.",
+                    "\u4f5c\u696d\u8005\u306f\u8a31\u53ef\u3055\u308c\u305f\u30bb\u30af\u30bf\u30fc\u7bc4\u56f2\u5916\u3067\u3059\u3002"));
         }
 
         private static string L(string pt, string jp)
