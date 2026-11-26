@@ -27,7 +27,7 @@ namespace TeamOps.OperatorApp
             try
             {
                 AttachmentsFolder = StoragePathResolver.GetRequiredPath("HikitsuguiAttachmentPath");
-                DbSettings = new DbSettings(portableMode: false);
+                DbSettings = DbSettings.FromApplicationConfiguration();
                 var initializer = new DbInitializer(DbSettings);
                 initializer.EnsureCreated();
                 ConnectionFactory = new SqliteConnectionFactory(DbSettings);

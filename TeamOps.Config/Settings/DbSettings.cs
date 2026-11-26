@@ -1,7 +1,7 @@
 ﻿// Project: TeamOps.Config
 // File: DbSettings.cs
 using System;
-using System.IO;
+using System.Configuration;
 using Microsoft.Data.Sqlite;
 
 namespace TeamOps.Config
@@ -12,38 +12,49 @@ namespace TeamOps.Config
         public string DatabasePath { get; }
         public string ConnectionString { get; }
 
-        // Exemplo: permitir Shared Cache e criação caso não exista
-        // Microsoft.Data.Sqlite usa "Data Source=...", e aceita opções no connection string.
+        public const string DatabasePathKey = "DatabasePath";
+        public bool RequiresExistingDatabase { get; }
+
+        public static DbSettings FromApplicationConfiguration()
+        {
+            var path = ConfigurationManager.AppSettings[DatabasePathKey];
+            if (string.IsNullOrWhiteSpace(path))
+                throw new InvalidOperationException("DatabasePath nao esta configurado no app.config.");
+
+            return new DbSettings(path, portableMode: false, requiresExistingDatabase: true);
+        }
+
         public DbSettings(bool portableMode = false)
             : this(AppPaths.GetDatabasePath(portableMode), portableMode)
         {
         }
 
         public DbSettings(string databasePath, bool portableMode = false)
+            : this(databasePath, portableMode, requiresExistingDatabase: false)
+        {
+        }
+
+        private DbSettings(string databasePath, bool portableMode, bool requiresExistingDatabase)
         {
             if (string.IsNullOrWhiteSpace(databasePath))
                 throw new ArgumentException("O caminho do banco deve ser informado.", nameof(databasePath));
 
             PortableMode = portableMode;
-            DatabasePath = StoragePathResolver.Resolve(
-                databasePath,
-                AppContext.BaseDirectory,
-                AppContext.BaseDirectory);
-
-            if (StoragePathResolver.IsUncPath(DatabasePath))
-                throw new InvalidOperationException(
-                    "DatabasePath nao pode apontar para UNC. O SQLite deve permanecer em disco local; " +
-                    "use StorageRoot para documentos e integracoes compartilhados.");
+            RequiresExistingDatabase = requiresExistingDatabase;
+            DatabasePath = ResolveDatabasePath(databasePath);
 
             ConnectionString = new SqliteConnectionStringBuilder
             {
                 DataSource = DatabasePath,
-                Mode = SqliteOpenMode.ReadWriteCreate,
+                Mode = requiresExistingDatabase ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadWriteCreate,
                 Pooling = true,
                 DefaultTimeout = 30
             }.ToString();
         }
 
-        public override string ToString() => $"DB local: {DatabasePath} | Portable: {PortableMode}";
+        internal static string ResolveDatabasePath(string path) =>
+            StoragePathResolver.Resolve(path, AppContext.BaseDirectory, AppContext.BaseDirectory);
+
+        public override string ToString() => $"DB: {DatabasePath} | Portable: {PortableMode}";
     }
 }

@@ -108,7 +108,7 @@ namespace TeamOps.Config
         private static readonly StoragePathDefinition[] Definitions =
         [
             new(StoragePathResolver.StorageRootKey, "Raiz de armazenamento", StoragePathType.Directory, RelativeToStorageRoot: false),
-            new("DatabasePath", "Banco SQLite", StoragePathType.File, RelativeToStorageRoot: false),
+            new(DbSettings.DatabasePathKey, "Banco SQLite", StoragePathType.File, RelativeToStorageRoot: false),
             new("HikitsuguiAttachmentPath", "Anexos Hikitsugui", StoragePathType.Directory),
             new("OperatorScheduleDirectory", "Schedules", StoragePathType.Directory),
             new("HaidaiExportDirectory", "Exportacao Haidai", StoragePathType.Directory),
@@ -138,12 +138,10 @@ namespace TeamOps.Config
                 if (string.IsNullOrWhiteSpace(configured))
                     return new(definition.Key, definition.Label, string.Empty, "Nao configurado", false, false, definition.Type);
 
-                var path = definition.RelativeToStorageRoot
-                    ? StoragePathResolver.Resolve(configured, storageRoot, AppContext.BaseDirectory)
-                    : StoragePathResolver.Resolve(configured, AppContext.BaseDirectory, AppContext.BaseDirectory);
-                if (definition.Key == "DatabasePath" && StoragePathResolver.IsUncPath(path))
-                    return new(definition.Key, definition.Label, path,
-                        "Nao suportado: SQLite deve permanecer em disco local", false, true, definition.Type);
+                var path = definition.Key == DbSettings.DatabasePathKey
+                    ? DbSettings.ResolveDatabasePath(configured)
+                    : StoragePathResolver.Resolve(configured,
+                        definition.RelativeToStorageRoot ? storageRoot : AppContext.BaseDirectory, AppContext.BaseDirectory);
                 var exists = definition.Type == StoragePathType.Directory
                     ? Directory.Exists(path)
                     : File.Exists(path);

@@ -76,13 +76,15 @@ public sealed class StoragePathResolverTests
         Assert.Contains("sai da raiz de armazenamento", exception.Message);
     }
 
-    [Fact]
-    public void DatabaseSettingsRejectUncBecauseSqliteMustRemainLocal()
+    [Theory]
+    [InlineData(@"\\servidor\compartilhamento\TeamOps\DB\teamops.db")]
+    [InlineData(@"\\servidor\compartilhamento com espacos\! FUJIARTE\ツール\DB\teamops.db")]
+    public void DatabaseSettingsPreserveUncDataSource(string path)
     {
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            new DbSettings(@"\\servidor\compartilhamento\TeamOps\DB\teamops.db"));
+        var settings = new DbSettings(path);
 
-        Assert.Contains("SQLite deve permanecer em disco local", exception.Message);
+        Assert.Equal(path, settings.DatabasePath);
+        Assert.Equal(path, new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(settings.ConnectionString).DataSource);
     }
 
     [Fact]

@@ -139,7 +139,7 @@ if ($storageRoot.StartsWith('\\')) {
 }
 
 if ($databasePath.StartsWith('\\')) {
-    Write-Check FAIL "DatabasePath aponta para rede; SQLite deve permanecer local: $databasePath"
+    Write-Check PASS "DatabasePath usa caminho UNC: $databasePath"
 } else {
     $databaseDrive = [IO.Path]::GetPathRoot($databasePath)
     $databaseUsesMappedDrive = $false
@@ -150,9 +150,9 @@ if ($databasePath.StartsWith('\\')) {
     }
 
     if ($databaseUsesMappedDrive) {
-        Write-Check FAIL "DatabasePath usa unidade de rede mapeada; SQLite deve permanecer local: $databasePath"
+        Write-Check FAIL "DatabasePath usa unidade de rede mapeada. Configure o caminho UNC do compartilhamento: $databasePath"
     } else {
-        Write-Check PASS "DatabasePath permanece local: $databasePath"
+        Write-Check PASS "DatabasePath usa caminho local: $databasePath"
     }
 }
 

@@ -20,20 +20,25 @@ namespace TeamOps.Data.Db
         public void EnsureCreated()
         {
             var dbPath = _settings.DatabasePath;
-            var dbDir = Path.GetDirectoryName(dbPath)!;
-            try
-            {
-                Directory.CreateDirectory(dbDir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                throw new InvalidOperationException(
-                    $"Nao foi possivel acessar a pasta local do banco SQLite: {dbDir}. " +
-                    "Verifique o caminho e as permissoes de leitura e escrita.", ex);
-            }
-
             using var conn = new SqliteConnection(_settings.ConnectionString);
-            conn.Open();
+            if (_settings.RequiresExistingDatabase)
+                OpenExistingDatabase(conn, dbPath);
+            else
+            {
+                var dbDir = Path.GetDirectoryName(dbPath)!;
+                try
+                {
+                    Directory.CreateDirectory(dbDir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    throw new InvalidOperationException(
+                        $"Nao foi possivel acessar a pasta local do banco SQLite: {dbDir}. " +
+                        "Verifique o caminho e as permissoes de leitura e escrita.", ex);
+                }
+
+                conn.Open();
+            }
 
             using (var pragma = conn.CreateCommand())
             {
@@ -62,6 +67,51 @@ namespace TeamOps.Data.Db
                         $"Schema V2 invalido: violacao de chave estrangeira em {violations.GetString(0)}.");
             }
 
+        }
+
+        private static void OpenExistingDatabase(SqliteConnection conn, string path)
+        {
+            try
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.Directory) != 0)
+                    throw new InvalidOperationException($"DatabasePath deve apontar para um arquivo SQLite: {path}.");
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    throw new UnauthorizedAccessException();
+
+                // SQLite can open a read-only handle when a read/write open fails.
+                // Verify write access before handing the database to the initializer.
+                using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+                {
+                }
+
+                conn.Open();
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Acesso negado ao banco SQLite em DatabasePath: {path}. " +
+                    "Verifique as permissoes de leitura e escrita no arquivo e na pasta.", ex);
+            }
+            catch (FileNotFoundException ex)
+            {
+                throw new InvalidOperationException($"Arquivo SQLite nao encontrado em DatabasePath: {path}.", ex);
+            }
+            catch (DirectoryNotFoundException ex) when (!StoragePathResolver.IsUncPath(path))
+            {
+                throw new InvalidOperationException($"Pasta de DatabasePath nao encontrada: {path}.", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException(
+                    $"DatabasePath indisponivel: {path}. Verifique o caminho e a conexao com o compartilhamento, se aplicavel. " +
+                    ex.Message, ex);
+            }
+            catch (SqliteException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Nao foi possivel abrir o banco SQLite em DatabasePath: {path}. {ex.Message}", ex);
+            }
         }
 
         private static void EnsureMigrationTable(SqliteConnection conn)

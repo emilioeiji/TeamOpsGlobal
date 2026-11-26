@@ -30,15 +30,9 @@ namespace TeamOps.Config
         public static string GetDatabasePath(bool portableMode)
         {
             // 1) Tenta ler do app.config
-            var configPath = ConfigurationManager.AppSettings["DatabasePath"];
+            var configPath = ConfigurationManager.AppSettings[DbSettings.DatabasePathKey];
             if (!string.IsNullOrWhiteSpace(configPath))
-            {
-                // Se for relativo, resolve em relação ao executável
-                if (!Path.IsPathRooted(configPath))
-                    configPath = Path.Combine(AppContext.BaseDirectory, configPath);
-
-                return configPath;
-            }
+                return DbSettings.ResolveDatabasePath(configPath);
 
             // 2) Se não tiver no config, usa a lógica padrão
             var dir = portableMode ? GetPortableDataDirectory() : GetUserDataDirectory();
