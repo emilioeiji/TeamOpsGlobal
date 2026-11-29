@@ -60,6 +60,7 @@ namespace TeamOps.UI.Services
                         Id,
                         SectorId,
                         COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Local ' || Id) AS Name,
+                        COALESCE(NameJp, '') AS NameJp,
                         COALESCE(NULLIF(ShortCode, ''), NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'L' || Id) AS ShortCode,
                         HaidaiAreaId,
                         COALESCE(SortOrder, 0) AS SortOrder,
@@ -727,6 +728,7 @@ namespace TeamOps.UI.Services
                         Id,
                         SectorId,
                         COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Local ' || Id) AS Name,
+                        COALESCE(NameJp, '') AS NameJp,
                         COALESCE(NULLIF(ShortCode, ''), NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'L' || Id) AS ShortCode,
                         HaidaiAreaId,
                         COALESCE(SortOrder, 0) AS SortOrder,
@@ -1063,7 +1065,7 @@ namespace TeamOps.UI.Services
                         local.SortOrder,
                         assignedByLocal.TryGetValue(local.Id, out var assigned)
                             ? assigned
-                            : Array.Empty<HaidaiBoardRow>()))
+                            : Array.Empty<HaidaiBoardRow>()) { NameJp = local.NameJp })
                     .ToList()))
                 .ToList();
 
@@ -1073,7 +1075,7 @@ namespace TeamOps.UI.Services
                     -local.Id,
                     local.ShortCode,
                     local.Name,
-                    local.Name,
+                    local.NameJp,
                     local.SortOrder,
                     new[]
                     {
@@ -1084,7 +1086,7 @@ namespace TeamOps.UI.Services
                             local.SortOrder,
                             assignedByLocal.TryGetValue(local.Id, out var assigned)
                                 ? assigned
-                                : Array.Empty<HaidaiBoardRow>())
+                                : Array.Empty<HaidaiBoardRow>()) { NameJp = local.NameJp }
                     }));
             }
 
@@ -1786,66 +1788,74 @@ namespace TeamOps.UI.Services
             DateTime date,
             int sectorId,
             IReadOnlyCollection<int>? authorizedSectorIds = null,
-            HaidaiDisplaySettings? requestedDisplaySettings = null)
+            HaidaiDisplaySettings? requestedDisplaySettings = null,
+            int? shiftId = null,
+            string locale = "pt-BR") =>
+            ExportToDirectory(StoragePathResolver.GetRequiredPath("HaidaiExportDirectory"), date, sectorId,
+                authorizedSectorIds, requestedDisplaySettings, shiftId, locale);
+
+        internal HaidaiExportResult ExportToDirectory(string exportDirectory, DateTime date, int sectorId,
+            IReadOnlyCollection<int>? authorizedSectorIds = null, HaidaiDisplaySettings? requestedDisplaySettings = null,
+            int? shiftId = null, string locale = "pt-BR")
         {
+            if (authorizedSectorIds != null && !authorizedSectorIds.Contains(sectorId))
+                throw new UnauthorizedAccessException("Setor fora do escopo autorizado para exportação.");
             RefreshSectorTopology();
-
-            var exportDirectory = StoragePathResolver.GetRequiredPath("HaidaiExportDirectory");
-
-            Directory.CreateDirectory(exportDirectory);
-
             using var conn = _factory.CreateOpenConnection();
+            var sectors = conn.Query<HaidaiPublicationLabel>(@"
+                SELECT Id, COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Setor ' || Id) AS Name,
+                       COALESCE(NameJp, '') AS NameJp, IsActive
+                FROM Sectors ORDER BY Name, Id;").AsList();
+            var sector = sectors.Find(item => item.Id == sectorId)
+                ?? throw new InvalidOperationException("Setor nao encontrado para exportacao.");
+            var shifts = conn.Query<HaidaiPublicationLabel>(@"
+                SELECT Id, COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Turno ' || Id) AS Name,
+                       COALESCE(NameJp, '') AS NameJp
+                FROM Shifts ORDER BY Id;").AsList();
+            var requestedShifts = shiftId.HasValue ? shifts.Where(shift => shift.Id == shiftId).ToList() : shifts;
+            if (requestedShifts.Count == 0)
+                throw new InvalidOperationException("Turno nao encontrado para exportacao.");
 
-            var sector = conn.QuerySingleOrDefault<HaidaiLookupItem>(
-                @"
-                    SELECT
-                        Id,
-                        COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Setor ' || Id) AS Name
-                    FROM Sectors
-                    WHERE Id = @Id;",
-                new { Id = sectorId });
-
-            if (sector == null)
-            {
-                throw new InvalidOperationException("Setor nao encontrado para exportacao.");
-            }
-
-            var shifts = conn.Query<HaidaiLookupItem>(
-                @"
-                    SELECT
-                        Id,
-                        COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Turno ' || Id) AS Name
-                    FROM Shifts
-                    ORDER BY Id;")
-                .ToList();
-
-            var generatedFiles = new List<string>();
+            var japanese = locale == "ja-JP";
             var displaySettings = requestedDisplaySettings ?? GetDisplaySettings(sectorId);
             ValidateDisplaySettings(displaySettings, sectorId);
             var assetRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui", "presence", "assets");
-
-            for (var i = 0; i < shifts.Count; i++)
+            var documents = new List<(HaidaiPublishedBoard Board, string Html)>();
+            foreach (var shift in requestedShifts)
             {
-                var shift = shifts[i];
                 var board = GetBoard(date, shift.Id, sectorId, authorizedSectorIds);
-                var currentFile = BuildExportFileName(sector.Name, shift.Name);
-                var otherFile = shifts.Count > 1
-                    ? BuildExportFileName(sector.Name, shifts[(i + 1) % shifts.Count].Name)
-                    : currentFile;
-
-                var html = HaidaiHtmlRenderer.Render(
-                    sector.Name,
-                    shift.Name,
-                    otherFile,
-                    board,
-                    displaySettings,
-                    assetRoot);
-
-                var fullPath = Path.Combine(exportDirectory, currentFile);
-                File.WriteAllText(fullPath, html, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                generatedFiles.Add(fullPath);
+                var alternate = SlugifyShift(shift.Name) switch
+                {
+                    "dia" => shifts.Find(item => item.Id != shift.Id && SlugifyShift(item.Name) == "noite"),
+                    "noite" => shifts.Find(item => item.Id != shift.Id && SlugifyShift(item.Name) == "dia"),
+                    _ => null
+                };
+                alternate ??= shifts[(shifts.IndexOf(shift) + 1) % shifts.Count];
+                HaidaiShiftLink? target = null;
+                if (alternate.Id != shift.Id)
+                {
+                    var alternateFile = BuildExportFileName(sector.Name, alternate.Name);
+                    var available = requestedShifts.Contains(alternate) || File.Exists(Path.Combine(exportDirectory, alternateFile));
+                    target = new HaidaiShiftLink(alternate.Id, alternate.Localized(japanese), available ? alternateFile : null);
+                }
+                var file = BuildExportFileName(sector.Name, shift.Name);
+                documents.Add((new HaidaiPublishedBoard(file, sector.Id, shift.Id, board.DateIso, board.Summary.AssignedCount),
+                    HaidaiHtmlRenderer.Render(sector.Localized(japanese), shift.Localized(japanese), board,
+                        displaySettings, assetRoot, locale, target, published: true)));
             }
 
+            Directory.CreateDirectory(exportDirectory);
+            using var publicationLock = HaidaiPublication.LockDirectory(exportDirectory);
+            var generatedFiles = new List<string>();
+            foreach (var document in documents)
+            {
+                var fullPath = Path.Combine(exportDirectory, document.Board.File);
+                HaidaiPublication.WriteFile(fullPath, document.Html);
+                generatedFiles.Add(fullPath);
+            }
+            HaidaiPublication.WriteIndex(exportDirectory, sectors, shifts, BuildExportFileName,
+                documents.Select(document => document.Board).ToArray(), japanese);
+            generatedFiles.Add(Path.Combine(exportDirectory, HaidaiPublication.IndexFile));
             return new HaidaiExportResult(exportDirectory, generatedFiles);
         }
 
@@ -1892,23 +1902,25 @@ namespace TeamOps.UI.Services
             int shiftId,
             int sectorId,
             IReadOnlyCollection<int>? authorizedSectorIds = null,
-            HaidaiDisplaySettings? requestedDisplaySettings = null)
+            HaidaiDisplaySettings? requestedDisplaySettings = null,
+            string locale = "pt-BR")
         {
             using var conn = _factory.CreateOpenConnection();
+            var japanese = locale == "ja-JP";
             var sectorName = conn.ExecuteScalar<string?>(@"
-                SELECT COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Setor ' || Id)
-                FROM Sectors WHERE Id = @sectorId AND IsActive = 1;", new { sectorId })
+                SELECT COALESCE(CASE WHEN @japanese THEN NULLIF(NameJp, '') END, NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Setor ' || Id)
+                FROM Sectors WHERE Id = @sectorId AND IsActive = 1;", new { sectorId, japanese })
                 ?? throw new InvalidOperationException("Setor nao encontrado para visualizacao.");
             var shiftName = conn.ExecuteScalar<string?>(@"
-                SELECT COALESCE(NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Turno ' || Id)
-                FROM Shifts WHERE Id = @shiftId;", new { shiftId })
+                SELECT COALESCE(CASE WHEN @japanese THEN NULLIF(NameJp, '') END, NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'Turno ' || Id)
+                FROM Shifts WHERE Id = @shiftId;", new { shiftId, japanese })
                 ?? throw new InvalidOperationException("Turno nao encontrado para visualizacao.");
 
             var board = GetBoard(date, shiftId, sectorId, authorizedSectorIds);
             var settings = requestedDisplaySettings ?? GetDisplaySettings(sectorId);
             ValidateDisplaySettings(settings, sectorId);
             var assetRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ui", "presence", "assets");
-            var html = HaidaiHtmlRenderer.Render(sectorName, shiftName, "#", board, settings, assetRoot);
+            var html = HaidaiHtmlRenderer.Render(sectorName, shiftName, board, settings, assetRoot, locale);
             var directory = Path.Combine(Path.GetTempPath(), "TeamOps", "HaidaiPreview");
             Directory.CreateDirectory(directory);
             var file = Path.Combine(directory, $"haidai-preview-{sectorId}-{shiftId}.html");
@@ -4040,6 +4052,7 @@ namespace TeamOps.UI.Services
         public int Id { get; set; }
         public int SectorId { get; set; }
         public string Name { get; set; } = string.Empty;
+        public string NameJp { get; set; } = string.Empty;
         public string ShortCode { get; set; } = string.Empty;
         public int? HaidaiAreaId { get; set; }
         public int SortOrder { get; set; }
@@ -4126,7 +4139,10 @@ namespace TeamOps.UI.Services
         string Name,
         string ShortCode,
         int SortOrder,
-        IReadOnlyList<HaidaiBoardRow> Operators);
+        IReadOnlyList<HaidaiBoardRow> Operators)
+    {
+        public string NameJp { get; init; } = string.Empty;
+    }
 
     public sealed record HaidaiSummary(
         int OperatorCount,

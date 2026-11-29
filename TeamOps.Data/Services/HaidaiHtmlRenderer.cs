@@ -30,11 +30,15 @@ public static class HaidaiHtmlRenderer
     public static string Render(
         string sectorName,
         string shiftName,
-        string otherFileName,
         HaidaiBoardPayload board,
         HaidaiDisplaySettings settings,
-        string assetRoot)
+        string assetRoot,
+        string locale = "pt-BR",
+        HaidaiShiftLink? otherShift = null,
+        bool published = false)
     {
+        var japanese = locale == "ja-JP";
+        string L(string pt, string jp) => japanese ? jp : pt;
         var allRows = board.Groups.SelectMany(group => group.Rows).ToList();
         var leaders = allRows
             .Where(row => row.IsLeader && row.ExceptionMotiveId is not (1 or 2))
@@ -50,150 +54,204 @@ public static class HaidaiHtmlRenderer
             .OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var areasMarkup = board.Areas.Count == 0
-            ? "<article class=\"empty-state\"><strong>Nenhuma área ativa</strong><span>Cadastre ou ative áreas e locais nas configurações do TeamOps.</span></article>"
-            : string.Join(Environment.NewLine, board.Areas.Select(area => BuildArea(area, assetRoot)));
+        var activeAreas = board.Areas.Where(area => area.Locations.Count > 0).ToArray();
+        var areasMarkup = activeAreas.Length == 0
+            ? $"<p class=\"empty-state\">{L("Nenhum local ativo neste quadro", "有効な作業場所がありません")}</p>"
+            : string.Join(Environment.NewLine, activeAreas.Select(area => BuildArea(area, assetRoot, japanese)));
+        var inactiveAreas = board.Areas.Where(area => area.Locations.Count == 0)
+            .Select(area => E(AreaName(area, japanese))).ToArray();
+        var inactiveMarkup = inactiveAreas.Length == 0 ? "" :
+            $"<aside class=\"inactive-areas\"><strong>{L("Sem locais ativos", "有効な作業場所なし")}</strong><span>{string.Join(" · ", inactiveAreas)}</span></aside>";
         var leadersMarkup = leaders.Count == 0
-            ? "<div class=\"empty-compact\">Nenhum líder presente</div>"
-            : string.Join(Environment.NewLine, leaders.Select(BuildLeader));
+            ? $"<div class=\"empty-compact\">{L("Nenhum líder presente", "出勤中のリーダーなし")}</div>"
+            : string.Join(Environment.NewLine, leaders.Select(row => BuildLeader(row, japanese)));
         var trainingMarkup = trainees.Count == 0
-            ? "<div class=\"empty-compact\">Sem treinamento neste turno</div>"
-            : string.Join(Environment.NewLine, trainees.Select(BuildTraining));
+            ? $"<div class=\"empty-compact\">{L("Sem treinamento neste turno", "このシフトの研修なし")}</div>"
+            : string.Join(Environment.NewLine, trainees.Select(row => BuildTraining(row, japanese)));
 
         var ratio = settings.ReferenceWidth / (double)settings.ReferenceHeight;
         var rotationMilliseconds = settings.RotationSeconds * 1000;
-        var title = $"Haidai {sectorName} - {shiftName}";
+        var date = HaidaiPublication.FormatDate(board.DateIso, japanese);
+        var title = $"Haidai | {sectorName} — {shiftName} | {date}";
+        var metadata = published
+            ? $"""<meta name="teamops-haidai" content="{board.SectorId}:{board.ShiftId}:{E(board.DateIso)}:{board.Summary.AssignedCount}">"""
+            : "";
+        var navigationScript = published ? $"""<script src="{HaidaiPublication.NavigationFile}"></script>""" : "";
+        var navigation = published
+            ? $"""<a class="switch" href="{HaidaiPublication.IndexFile}">{L("Todos os Haidai", "配置表一覧")}</a>"""
+            : "";
+        if (otherShift != null)
+        {
+            var destination = otherShift.FileName == null
+                ? $"aria-disabled=\"true\" title=\"{L("Quadro ainda não publicado", "配置表は未公開です")}\""
+                : $"href=\"{Uri.EscapeDataString(otherShift.FileName)}\"";
+            navigation += $"""<a class="switch" data-shift="{board.SectorId}:{otherShift.Id}" {destination}>{E(otherShift.Name)}</a>""";
+        }
 
         return $$$"""
 <!doctype html>
-<html lang="pt-BR">
+<html lang="{{{L("pt-BR", "ja")}}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>{{E(title)}}</title>
+{{{metadata}}}
+<title>{{{E(title)}}}</title>
 <style>
-:root{color-scheme:light;--navy:#082c45;--blue:#0c5879;--teal:#0c796a;--ink:#102536;--muted:#587080;--line:#c9d8e2;--paper:#fff;--soft:#edf4f7;--warn:#a65f00;--danger:#b02736;--ratio:{{{ratio.ToString("0.####", CultureInfo.InvariantCulture)}}};--scale:min(1vw,1.78vh)}
-*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#dfe9ee;color:var(--ink);font-family:"Segoe UI","Yu Gothic UI",Arial,sans-serif}body{padding:clamp(8px,calc(var(--scale)*.65),26px)}
-.tv{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(7px,calc(var(--scale)*.55),22px)}
-.top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2vw;padding:clamp(10px,calc(var(--scale)*.75),30px) clamp(14px,calc(var(--scale)*1.15),46px);border-radius:clamp(10px,calc(var(--scale)*.6),24px);background:linear-gradient(125deg,var(--navy),var(--blue));color:#fff;box-shadow:0 .5vh 2vh #082c4528}
-.identity{min-width:0}.eyebrow{font-size:clamp(11px,calc(var(--scale)*.62),25px);font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:#bfe9f0}.top h1{margin:.15em 0 0;font-size:clamp(24px,calc(var(--scale)*2.05),82px);line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.meta{display:flex;align-items:center;gap:clamp(10px,1vw,38px)}.meta-item{display:grid;gap:.1em;text-align:right}.meta-item span{font-size:clamp(10px,calc(var(--scale)*.52),21px);color:#c9e2eb;text-transform:uppercase;font-weight:700;letter-spacing:.08em}.meta-item strong{font-size:clamp(16px,calc(var(--scale)*1.05),42px)}.switch{display:inline-flex;align-items:center;min-height:2.5em;padding:0 1em;border-radius:999px;background:#ffffff18;border:1px solid #ffffff4d;color:#fff;text-decoration:none;font-size:clamp(11px,calc(var(--scale)*.62),25px);font-weight:800}
-.content{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(250px,17vw,650px);gap:clamp(7px,calc(var(--scale)*.55),22px)}.area-panel,.side-card,.training{min-height:0;border:1px solid var(--line);border-radius:clamp(10px,calc(var(--scale)*.6),24px);background:var(--paper);box-shadow:0 .35vh 1.4vh #16344818;overflow:hidden}.area-panel{position:relative;padding:clamp(8px,calc(var(--scale)*.55),22px)}.pages{height:100%;position:relative}.area-page{position:absolute;inset:0;display:grid;gap:clamp(6px,calc(var(--scale)*.42),17px);opacity:0;pointer-events:none;transition:opacity .35s ease}.area-page.active{opacity:1;pointer-events:auto}
-.area-card{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);border:2px solid #b7ccd8;border-radius:clamp(9px,calc(var(--scale)*.5),20px);background:linear-gradient(180deg,#f8fbfc,#edf4f7);overflow:hidden}.area-head{display:flex;align-items:center;justify-content:space-between;gap:.5vw;padding:clamp(7px,calc(var(--scale)*.44),18px) clamp(9px,calc(var(--scale)*.55),22px);background:#dcebf1;border-bottom:1px solid #bdd0db}.area-title{min-width:0}.area-title strong{display:block;font-size:clamp(16px,calc(var(--scale)*1.05),42px);line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--navy)}.area-title span{display:block;margin-top:.2em;font-size:clamp(9px,calc(var(--scale)*.5),20px);font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.count{display:grid;place-items:center;min-width:2.05em;height:2.05em;padding:0 .45em;border-radius:999px;background:var(--blue);color:#fff;font-size:clamp(13px,calc(var(--scale)*.8),32px);font-weight:900}.locations{min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:clamp(5px,calc(var(--scale)*.32),13px);padding:clamp(6px,calc(var(--scale)*.4),16px);overflow:hidden}.location{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);gap:.25em;padding:clamp(5px,calc(var(--scale)*.3),12px);border:1px solid #c6d7e0;border-radius:clamp(7px,calc(var(--scale)*.38),15px);background:#fff}.location-head{display:flex;justify-content:space-between;gap:.4em;font-size:clamp(10px,calc(var(--scale)*.57),23px);font-weight:900;color:var(--blue)}.operator-grid{min-height:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));align-content:start;gap:clamp(4px,calc(var(--scale)*.24),10px);overflow:hidden}.operator{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:clamp(5px,calc(var(--scale)*.3),12px);padding:clamp(4px,calc(var(--scale)*.25),10px);border:1px solid #d4e0e6;border-radius:clamp(6px,calc(var(--scale)*.32),13px);background:#f9fbfc}.operator.trainee{background:#fff4d7;border-color:#e9c56e}.operator.leader{background:#e6f3f5;border-color:#9bc6cf}.photo{width:clamp(30px,calc(var(--scale)*1.75),70px);height:clamp(30px,calc(var(--scale)*1.75),70px);border-radius:50%;object-fit:cover;background:#dce6eb}.operator-copy{min-width:0}.operator-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:clamp(11px,calc(var(--scale)*.7),28px);font-weight:900;line-height:1.05;overflow-wrap:anywhere}.operator-note{margin-top:.15em;font-size:clamp(8px,calc(var(--scale)*.43),17px);font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.location-empty{display:grid;place-items:center;color:#78909d;font-size:clamp(10px,calc(var(--scale)*.55),22px);font-weight:700}
-.side{min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr);gap:clamp(7px,calc(var(--scale)*.55),22px)}.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(5px,calc(var(--scale)*.35),14px);padding:clamp(7px,calc(var(--scale)*.5),20px)}.metric{padding:clamp(6px,calc(var(--scale)*.4),16px);border-radius:clamp(7px,calc(var(--scale)*.38),15px);background:var(--soft)}.metric strong{display:block;color:var(--blue);font-size:clamp(22px,calc(var(--scale)*1.7),68px);line-height:.95}.metric span{display:block;margin-top:.2em;color:var(--muted);font-size:clamp(9px,calc(var(--scale)*.48),19px);font-weight:800;text-transform:uppercase}.leaders{display:grid;grid-template-rows:auto minmax(0,1fr);padding:clamp(8px,calc(var(--scale)*.55),22px)}.panel-title{margin:0 0 .5em;font-size:clamp(15px,calc(var(--scale)*.95),38px)}.leader-list{min-height:0;display:grid;align-content:start;gap:clamp(4px,calc(var(--scale)*.28),11px);overflow:hidden}.leader{padding:clamp(6px,calc(var(--scale)*.38),15px);border:1px solid var(--line);border-radius:clamp(6px,calc(var(--scale)*.35),14px);background:#f8fbfc}.leader strong{display:block;font-size:clamp(11px,calc(var(--scale)*.68),27px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.leader span{display:block;color:var(--muted);font-size:clamp(8px,calc(var(--scale)*.46),18px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.role{display:inline-grid;place-items:center;min-width:2.6em;margin-right:.45em;padding:.15em .4em;border-radius:999px;background:#cce6e1;color:#075f53;font-size:.8em}.bottom{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1vw;align-items:center;padding:clamp(7px,calc(var(--scale)*.48),19px) clamp(10px,calc(var(--scale)*.65),26px)}.training-list{display:flex;gap:.5vw;min-width:0;overflow:hidden}.training-item{min-width:0;max-width:24vw;padding:.35em .7em;border-radius:999px;background:#fff3d1;border:1px solid #e4c46e;font-size:clamp(9px,calc(var(--scale)*.52),21px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.page-control{display:none;align-items:center;gap:.55em;font-size:clamp(11px,calc(var(--scale)*.62),25px);font-weight:900}.page-control.visible{display:flex}.page-control button{width:2.2em;height:2.2em;border:0;border-radius:999px;background:var(--navy);color:#fff;font:inherit;cursor:pointer}.empty-state,.empty-compact{display:grid;place-items:center;text-align:center;color:var(--muted)}.empty-state{height:100%;gap:.4em}.empty-state strong{font-size:clamp(20px,2vw,64px)}.empty-state span{font-size:clamp(12px,1vw,32px)}
-@media(max-aspect-ratio:4/3){.content{grid-template-columns:minmax(0,1fr) 27vw}.top h1{font-size:clamp(22px,3vw,54px)}}
-@media(prefers-reduced-motion:reduce){.area-page{transition:none}}
+:root{color-scheme:light;--navy:#082c45;--blue:#0c5879;--ink:#102536;--muted:#425e71;--line:#c9d8e2;--soft:#edf4f7;--unit:clamp(12px,min(1vw,calc(1vh * {{{ratio.ToString("0.####", CultureInfo.InvariantCulture)}}})),44px);--gap:calc(var(--unit)*.48)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:#dfe9ee;color:var(--ink);font-family:"Segoe UI","Yu Gothic UI",Arial,sans-serif}
+body{padding:var(--gap);overflow:hidden}
+.tv{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:var(--gap)}
+.top{display:flex;align-items:center;justify-content:space-between;gap:1em;padding:.5em .8em;border-radius:.6em;background:linear-gradient(125deg,var(--navy),var(--blue));color:white;font-size:var(--unit)}
+.eyebrow{font-size:.68em;font-weight:800;color:#bfe9f0;letter-spacing:.1em}
+.top h1{margin:0;font-size:2em;line-height:1.08;overflow-wrap:anywhere}
+.meta,.meta nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5em}
+.meta-item{display:grid;margin-inline-end:.45em}.meta-item span{font-size:.62em;color:#d7e8ef}.meta-item time{font-size:1.04em;font-weight:800;white-space:nowrap}
+.switch{display:inline-block;padding:.52em .75em;border-radius:.45em;border:1px solid #ffffff60;background:#ffffff20;font-size:.83em;font-weight:750;color:white;text-decoration:none;white-space:nowrap}
+.switch[href]:hover,.switch[href]:focus-visible{background:#d7e8ef;color:var(--navy)}
+.switch[aria-disabled]{opacity:.52}
+.content{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(12em,16vw);gap:var(--gap);font-size:calc(var(--unit)*.8)}
+.area-panel,.side-card,.training{border:1px solid var(--line);border-radius:calc(var(--unit)*.55);background:white;min-width:0}
+.area-panel{min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:var(--gap);padding:var(--gap)}
+.pages{min-height:0;position:relative}
+.area-page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));align-content:start;gap:var(--gap);overflow:auto;scrollbar-gutter:stable}
+.area-card{min-width:0;border:1px solid #afc7d4;border-radius:.6em;background:#edf4f7;overflow-wrap:anywhere}
+.area-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;padding:.38em .6em;background:#d9e9f0;border-radius:.6em .6em 0 0}
+.area-title,.location-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:.15em .55em;min-width:0}
+.area-title strong{font-size:1.48em;color:var(--navy)}.area-title small,.location-head small{font-size:.78em;color:var(--muted);font-weight:650}
+.count{min-width:1.8em;padding:.15em .35em;border-radius:2em;text-align:center;background:var(--blue);color:white;font-weight:850}
+.locations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18em),1fr));gap:.4em;padding:.4em}
+.location{min-width:0;container-type:inline-size;padding:.48em;border:1px solid #bbd0dc;border-radius:.45em;background:white}
+.location-head{margin-bottom:.35em;color:var(--blue)}.location-head strong{font-size:clamp(18px,1.28vw,54px);line-height:1.12}
+.operator-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.4em),1fr));gap:.3em}
+.operator{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.45em;padding:.35em .4em;border:1px solid #d4e0e6;border-radius:.4em;background:#f6fafc}
+.operator.trainee{background:#fff4d7;border-color:#e9c56e}.operator.leader{background:#e6f3f5;border-color:#9bc6cf}
+.photo{width:2.45em;height:2.45em;border-radius:50%;object-fit:cover;background:#dce6eb}
+.operator-name{font-size:clamp(16px,1.15vw,49px);font-weight:850;line-height:1.12;overflow-wrap:anywhere}
+.sparse .operator-name{font-size:clamp(18px,min(7.5cqw,1.75vw),68px)}
+.light-turn .sparse .operator-name{font-size:clamp(22px,min(10cqw,2.6vw),100px)}
+.light-turn .sparse .operator{padding:.5em}
+.light-turn .sparse .photo{width:3.2em;height:3.2em}
+.operator-note{margin-top:.15em;font-size:.76em;font-weight:650;color:var(--muted);overflow-wrap:anywhere}
+.location-empty{padding:.42em .55em;border-radius:.3em;background:#fff0cd;color:#784900;font-size:1em;font-weight:750}
+.inactive-areas{display:flex;flex-wrap:wrap;gap:.15em .75em;padding:.32em .55em;background:var(--soft);color:var(--muted);border-radius:.35em;max-height:5em;overflow:auto;overflow-wrap:anywhere;font-size:.88em}
+.empty-state{grid-column:1/-1;margin:.5em;color:var(--muted);font-size:1.25em}
+.side{display:grid;grid-template-rows:auto minmax(0,1fr);gap:var(--gap);min-height:0;align-items:start}
+.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3em;padding:.4em}
+.metric{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1em .3em;padding:.22em .35em;border-radius:.35em;background:var(--soft);overflow-wrap:anywhere}
+.metric strong{color:var(--blue);font-size:1.48em;line-height:1}.metric span{color:var(--muted);font-size:.8em;font-weight:700}
+.leaders{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;max-height:100%;padding:.5em;overflow:hidden}
+.panel-title{margin:0;font-size:1em;color:var(--navy);overflow-wrap:anywhere}
+.leader-list{min-height:0;display:grid;align-content:start;gap:.3em;overflow:auto;margin-top:.3em}
+.leader{padding:.3em .4em;border:1px solid var(--line);border-radius:.35em;background:#f8fbfc;overflow-wrap:anywhere}
+.leader strong{display:block;font-size:.99em}.leader strong + span{color:var(--muted);font-size:.78em}
+.role{display:inline-block;margin-right:.35em;padding:.1em .3em;border-radius:.3em;background:#cce6e1;color:#075f53;font-size:.75em}
+.training{display:flex;align-items:center;justify-content:space-between;gap:.6em;padding:.35em .6em;font-size:calc(var(--unit)*.79)}
+.training-list{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .55em;min-width:0;max-height:7vh;overflow:auto}
+.training-item{padding:.2em .45em;border-radius:.4em;background:#fff3d1;border:1px solid #e4c46e;font-size:.86em;overflow-wrap:anywhere}
+.empty-compact{color:var(--muted);font-size:.84em}
+.page-control{display:flex;align-items:center;gap:.45em;font-weight:750;white-space:nowrap}
+.page-control button{padding:.15em .52em;border:0;border-radius:.35em;background:var(--navy);color:#fff;font:inherit;cursor:pointer}
+@media(max-width:800px),(max-height:500px){
+ body{overflow:auto}.tv{height:auto;grid-template-rows:auto auto auto}.top{flex-wrap:wrap}
+ .content{grid-template-columns:minmax(0,1fr)}.side{grid-template-rows:auto auto}.pages{min-height:60vh}
+ .training{flex-wrap:wrap}.training-list{max-height:12vh}
+}
 </style>
 </head>
 <body>
-<main class="tv">
- <header class="top"><div class="identity"><span class="eyebrow">Haidai • distribuição operacional</span><h1>{{{E(sectorName)}}} — {{{E(shiftName)}}}</h1></div><div class="meta"><div class="meta-item"><span>Data</span><strong>{{{E(board.DateIso)}}}</strong></div><a class="switch" href="{{{E(otherFileName)}}}">Outro turno</a></div></header>
- <section class="content"><section class="area-panel"><div id="pages" class="pages"></div><div id="areaSource" hidden>{{{areasMarkup}}}</div></section><aside class="side"><section class="side-card metrics">{{{Metric("Escalados", board.Summary.AssignedCount)}}}{{{Metric("Áreas", board.Areas.Count)}}}{{{Metric("Treino", trainees.Count)}}}{{{Metric("Faltas", board.Summary.FaltaCount)}}}{{{Metric("Yukyu", board.Summary.YukyuCount)}}}{{{Metric("Duplas", board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">Liderança presente</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
- <footer class="training bottom"><div class="training-list"><strong class="panel-title">Treinamentos</strong>{{{trainingMarkup}}}</div><div id="pageControl" class="page-control"><button id="previous" type="button">‹</button><span id="pageLabel">1/1</span><button id="next" type="button">›</button></div></footer>
+<main class="tv{{{(board.Summary.AssignedCount <= 8 ? " light-turn" : "")}}}">
+ <header class="top"><div><span class="eyebrow">Haidai</span><h1>{{{E(sectorName)}}} — {{{E(shiftName)}}}</h1></div><div class="meta"><div class="meta-item"><span>{{{L("Data operacional", "稼働日")}}}</span><time datetime="{{{E(board.DateIso)}}}">{{{E(date)}}}</time></div><nav>{{{navigation}}}</nav></div></header>
+ <section class="content"><section class="area-panel"><div id="pages" class="pages"><div id="areaSource" class="area-page active">{{{areasMarkup}}}</div></div>{{{inactiveMarkup}}}</section><aside class="side"><section class="side-card metrics">{{{Metric(L("Escalados", "配置済"), board.Summary.AssignedCount)}}}{{{Metric(L("Áreas", "エリア"), board.Areas.Count)}}}{{{Metric(L("Treino", "研修"), trainees.Count)}}}{{{Metric(L("Faltas", "欠勤"), board.Summary.FaltaCount)}}}{{{Metric(L("Yukyu", "有休"), board.Summary.YukyuCount)}}}{{{Metric(L("Duplas", "ペア"), board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">{{{L("Liderança presente", "出勤中のリーダー")}}}</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
+ <footer class="training"><div class="training-list"><strong class="panel-title">{{{L("Treinamentos", "研修")}}}</strong>{{{trainingMarkup}}}</div><div id="pageControl" class="page-control" hidden><button id="previous" type="button" aria-label="{{{L("Página anterior", "前のページ")}}}">‹</button><span id="pageLabel">1/1</span><button id="next" type="button" aria-label="{{{L("Próxima página", "次のページ")}}}">›</button><button id="rotation" type="button" aria-pressed="false">{{{L("Pausar", "一時停止")}}}</button></div></footer>
 </main>
+{{{navigationScript}}}
 <script>
 (() => {
+  const shift = document.querySelector('[data-shift]');
+  if (shift && window.haidaiPublished) {
+    const destination = window.haidaiPublished[shift.dataset.shift];
+    if (destination) {
+      shift.href = destination;
+      shift.removeAttribute('aria-disabled');
+      shift.removeAttribute('title');
+    } else {
+      shift.removeAttribute('href');
+      shift.setAttribute('aria-disabled', 'true');
+      shift.title = '{{{L("Quadro ainda não publicado", "配置表は未公開です")}}}';
+    }
+  }
+
   const host = document.getElementById('pages');
-  const source = document.getElementById('areaSource');
-  const cards = [...source.children];
+  const cards = [...document.getElementById('areaSource').children];
   const control = document.getElementById('pageControl');
   const label = document.getElementById('pageLabel');
+  const rotation = document.getElementById('rotation');
   let pages = [];
   let index = 0;
-  let timer = 0;
+  let timer;
+  let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const show = nextIndex => {
-    if (!pages.length) return;
-    pages[index]?.classList.remove('active');
     index = (nextIndex + pages.length) % pages.length;
-    pages[index].classList.add('active');
-    label.textContent = `${index + 1}/${pages.length}`;
+    pages.forEach((page, pageIndex) => {
+      page.hidden = pageIndex !== index;
+      page.classList.toggle('active', !page.hidden);
+    });
+    label.textContent = (index + 1) + '/' + pages.length;
   };
 
   const rotate = () => {
     clearInterval(timer);
-    if (pages.length > 1) timer = setInterval(() => show(index + 1), {{{rotationMilliseconds}}});
+    rotation.textContent = paused ? '{{{L("Retomar", "再開")}}}' : '{{{L("Pausar", "一時停止")}}}';
+    rotation.setAttribute('aria-pressed', String(paused));
+    if (pages.length > 1 && !paused)
+      timer = setInterval(() => show(index + 1), {{{rotationMilliseconds}}});
   };
 
   const rebuild = () => {
     const width = host.clientWidth;
-    const height = host.clientHeight;
-    const minimumWidth = width > 2600 ? 520 : width > 1600 ? 360 : 280;
-    const minimumHeight = height > 1300 ? 330 : height > 800 ? 235 : 185;
-    const maximumColumns = Math.max(1, Math.min(6, Math.floor(width / minimumWidth)));
-    const maximumRows = Math.max(1, Math.min(4, Math.floor(height / minimumHeight)));
-    const rowWeight = card => {
-      const density = Number(card.dataset.density || 1);
-      return density > 16 ? 3 : density >= 8 ? 2 : 1;
-    };
-    const columnWeight = card => Number(card.dataset.locations || 0) >= 3 && maximumColumns > 1 ? 2 : 1;
-    const units = cards.reduce((sum, card) => sum + rowWeight(card) * columnWeight(card), 0);
-    const visibleUnits = Math.max(1, Math.min(units, maximumColumns * maximumRows));
-    const aspect = Math.max(1, width / Math.max(1, height));
-    const columns = Math.max(1, Math.min(maximumColumns, Math.ceil(Math.sqrt(visibleUnits * aspect))));
-    const rows = Math.max(1, Math.min(maximumRows, Math.ceil(visibleUnits / columns)));
-
-    host.innerHTML = '';
+    const unit = parseFloat(getComputedStyle(document.querySelector('.content')).fontSize);
+    const columns = Math.max(1, Math.min(4, cards.length + 1, Math.floor(width / (unit * 22))));
+    host.replaceChildren();
     pages = [];
-
-    const createPage = () => {
-      const element = document.createElement('div');
-      element.className = 'area-page';
-      element.style.gridTemplateColumns = `repeat(${columns},minmax(0,1fr))`;
-      element.style.gridTemplateRows = `repeat(${rows},minmax(0,1fr))`;
-      host.appendChild(element);
-      const page = {
-        element,
-        cells: Array.from({ length: rows }, () => Array(columns).fill(false))
-      };
-      pages.push(element);
+    const addPage = () => {
+      const page = document.createElement('div');
+      page.className = 'area-page';
+      page.tabIndex = 0;
+      page.style.setProperty('--columns', columns);
+      host.appendChild(page);
+      pages.push(page);
       return page;
     };
 
-    let page = createPage();
-    const findPosition = (candidate, rowSpan, columnSpan) => {
-      for (let row = 0; row <= rows - rowSpan; row += 1) {
-        for (let column = 0; column <= columns - columnSpan; column += 1) {
-          let available = true;
-          for (let y = row; y < row + rowSpan && available; y += 1) {
-            for (let x = column; x < column + columnSpan; x += 1) {
-              if (candidate.cells[y][x]) { available = false; break; }
-            }
-          }
-          if (available) return { row, column };
-        }
+    let page = addPage();
+    for (const card of cards) {
+      const locations = Number(card.dataset.locations || 0);
+      const operators = Number(card.dataset.operators || 0);
+      const span = Math.min(columns, cards.length === 1 ? columns : Math.max(1, locations, Math.ceil(operators / 8)));
+      card.style.gridColumn = 'span ' + span;
+      page.appendChild(card);
+      if (page.childElementCount > 1 && page.scrollHeight > page.clientHeight + 1) {
+        card.remove();
+        page.hidden = true;
+        page = addPage();
+        page.appendChild(card);
       }
-      return null;
-    };
-
-    cards.forEach(card => {
-      const rowSpan = Math.min(rows, rowWeight(card));
-      const columnSpan = Math.min(columns, columnWeight(card));
-      let position = findPosition(page, rowSpan, columnSpan);
-      if (!position) {
-        page = createPage();
-        position = findPosition(page, rowSpan, columnSpan);
-      }
-      for (let y = position.row; y < position.row + rowSpan; y += 1) {
-        for (let x = position.column; x < position.column + columnSpan; x += 1) page.cells[y][x] = true;
-      }
-      card.style.gridRow = `${position.row + 1} / span ${rowSpan}`;
-      card.style.gridColumn = `${position.column + 1} / span ${columnSpan}`;
-      page.element.appendChild(card);
-    });
-
-    index = Math.min(index, pages.length - 1);
-    pages.forEach((pageElement, pageIndex) => pageElement.classList.toggle('active', pageIndex === index));
-    control.classList.toggle('visible', pages.length > 1);
-    label.textContent = `${index + 1}/${pages.length}`;
+    }
+    control.hidden = pages.length <= 1;
+    show(Math.min(index, pages.length - 1));
     rotate();
   };
 
   document.getElementById('previous').onclick = () => { show(index - 1); rotate(); };
   document.getElementById('next').onclick = () => { show(index + 1); rotate(); };
+  rotation.onclick = () => { paused = !paused; rotate(); };
   let resizeToken;
   addEventListener('resize', () => {
     clearTimeout(resizeToken);
-    resizeToken = setTimeout(rebuild, 180);
+    resizeToken = setTimeout(rebuild, 120);
   });
   rebuild();
 })();
@@ -203,47 +261,56 @@ public static class HaidaiHtmlRenderer
 """;
     }
 
-    private static string BuildArea(HaidaiDisplayArea area, string assetRoot)
+    private static string BuildArea(HaidaiDisplayArea area, string assetRoot, bool japanese)
     {
-        var locations = area.Locations.Count == 0
-            ? "<div class=\"location location-empty\">Sem locais ativos</div>"
-            : string.Join(Environment.NewLine, area.Locations.Select(location => BuildLocation(location, assetRoot)));
-        var density = Math.Max(1, area.Locations.Count * 2 + area.OperatorCount);
+        var locations = string.Join(Environment.NewLine, area.Locations.Select(location => BuildLocation(location, assetRoot, japanese)));
+        var name = AreaName(area, japanese);
         return $"""
-<article class="area-card" data-density="{density}" data-locations="{area.Locations.Count}">
- <header class="area-head"><div class="area-title"><strong>{E(area.Code)}</strong><span>{E(area.NamePt)}</span></div><span class="count">{area.OperatorCount}</span></header>
+<article class="area-card" data-operators="{area.OperatorCount}" data-locations="{area.Locations.Count}">
+ <header class="area-head"><div class="area-title"><strong>{E(name)}</strong>{SecondaryName(area.Code, name)}</div><span class="count">{area.OperatorCount}</span></header>
  <div class="locations">{locations}</div>
 </article>
 """;
     }
 
-    private static string BuildLocation(HaidaiDisplayLocation location, string assetRoot)
+    private static string BuildLocation(HaidaiDisplayLocation location, string assetRoot, bool japanese)
     {
+        var name = DisplayName(location.Name, location.NameJp, japanese);
         var operators = location.Operators.Count == 0
-            ? "<div class=\"location-empty\">Sem operador</div>"
-            : string.Join(Environment.NewLine, location.Operators.Select(row => BuildOperator(row, assetRoot)));
+            ? $"<div class=\"location-empty\">{(japanese ? "配置者なし" : "Sem operador escalado")}</div>"
+            : string.Join(Environment.NewLine, location.Operators.Select(row => BuildOperator(row, assetRoot, japanese)));
         return $"""
-<section class="location"><header class="location-head"><span>{E(location.ShortCode)}</span><span>{E(location.Name)}</span></header><div class="operator-grid">{operators}</div></section>
+<section class="location{(location.Operators.Count <= 2 ? " sparse" : "")}"><header class="location-head"><strong>{E(name)}</strong>{SecondaryName(location.ShortCode, name)}</header><div class="operator-grid">{operators}</div></section>
 """;
     }
 
-    private static string BuildOperator(HaidaiBoardRow row, string assetRoot)
+    private static string BuildOperator(HaidaiBoardRow row, string assetRoot, bool japanese)
     {
         var classes = "operator" + (row.IsTrainee ? " trainee" : "") + (row.IsLeader ? " leader" : "");
         var notes = new List<string>();
         if (row.IsLeader) notes.Add(Role(row.ProfileCode));
-        if (row.IsTrainee) notes.Add("Treino");
-        if (!row.CountsTowardKousu) notes.Add("Não conta kousu");
+        if (row.IsTrainee) notes.Add(japanese ? "研修" : "Treino");
+        if (!row.CountsTowardKousu) notes.Add(japanese ? "工数に含めない" : "Não conta kousu");
         if (!string.IsNullOrWhiteSpace(row.MovementSummary)) notes.Add(row.MovementSummary);
         var note = notes.Count == 0 ? string.Empty : $"<div class=\"operator-note\">{E(string.Join(" • ", notes))}</div>";
-        return $"<article class=\"{classes}\"><img class=\"photo\" src=\"{PhotoDataUri(assetRoot, row.CodigoFJ)}\" alt=\"\"><div class=\"operator-copy\"><div class=\"operator-name\">{E(row.Name)}</div>{note}</div></article>";
+        return $"<article class=\"{classes}\"><img class=\"photo\" src=\"{PhotoDataUri(assetRoot, row.CodigoFJ)}\" alt=\"\"><div class=\"operator-copy\"><div class=\"operator-name\">{E(DisplayName(row.Name, row.NameJp, japanese))}</div>{note}</div></article>";
     }
 
-    private static string BuildLeader(HaidaiBoardRow row) =>
-        $"<article class=\"leader\"><strong><span class=\"role\">{E(Role(row.ProfileCode))}</span>{E(row.Name)}</strong><span>{E(row.GroupName)} • {E(row.Status)}</span></article>";
+    private static string BuildLeader(HaidaiBoardRow row, bool japanese) =>
+        $"<article class=\"leader\"><strong><span class=\"role\">{E(Role(row.ProfileCode))}</span>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong><span>{E(row.GroupName)} • {E(row.Status)}</span></article>";
 
-    private static string BuildTraining(HaidaiBoardRow row) =>
-        $"<span class=\"training-item\"><strong>{E(row.Name)}</strong> • {E(string.IsNullOrWhiteSpace(row.TrainerName) ? "Treinador não informado" : row.TrainerName)}</span>";
+    private static string BuildTraining(HaidaiBoardRow row, bool japanese) =>
+        $"<span class=\"training-item\"><strong>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong> • {E(string.IsNullOrWhiteSpace(row.TrainerName) ? (japanese ? "指導者未設定" : "Treinador não informado") : row.TrainerName)}</span>";
+
+    private static string AreaName(HaidaiDisplayArea area, bool japanese) =>
+        DisplayName(string.IsNullOrWhiteSpace(area.NamePt) ? area.Code : area.NamePt, area.NameJp, japanese);
+
+    private static string DisplayName(string name, string? japaneseName, bool japanese) =>
+        japanese && !string.IsNullOrWhiteSpace(japaneseName) ? japaneseName : name;
+
+    private static string SecondaryName(string code, string name) =>
+        string.IsNullOrWhiteSpace(code) || string.Equals(code.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? "" : $"<small>{E(code)}</small>";
 
     private static string Metric(string label, int value) => $"<article class=\"metric\"><strong>{value}</strong><span>{E(label)}</span></article>";
 
@@ -285,3 +352,5 @@ public static class HaidaiHtmlRenderer
         .Replace(">", "&gt;", StringComparison.Ordinal)
         .Replace("\"", "&quot;", StringComparison.Ordinal);
 }
+
+public sealed record HaidaiShiftLink(int Id, string Name, string? FileName = null);

@@ -127,7 +127,6 @@ public sealed class HaidaiDynamicDisplayTests
         var html = HaidaiHtmlRenderer.Render(
             "Setor de teste",
             "Turno 1",
-            "outro-turno.html",
             board,
             new HaidaiDisplaySettings(1, width, height, 7),
             Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
@@ -137,8 +136,76 @@ public sealed class HaidaiDynamicDisplayTests
         Assert.DoesNotContain("https://", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("setInterval", html);
         Assert.Contains("7000", html);
+        Assert.Contains("<title>Haidai | Setor de teste — Turno 1 | 07/11/2026</title>", html);
         Assert.Contains("Área com nome muito longo &amp; caracteres &lt;dinâmicos&gt;", html);
         foreach (var area in areas) Assert.Contains(area.Code, html);
+    }
+
+    [Fact]
+    public void ExportKeepsPublishedBoardsAndTheirDatesAcrossPartialExports()
+    {
+        using var context = new DatabaseTestContext();
+        var organizations = new OrganizationRepository(context.Factory);
+        var first = organizations.AddSector("HD-1", "G-Bareru & 東", "東部", organizations.GetByCode("5552")!.Id).Id;
+        var second = AddSector(context, "Haidai-Teste");
+        using (var connection = context.Factory.CreateOpenConnection())
+            connection.Execute("""
+                INSERT OR IGNORE INTO Shifts (Id, NamePt, NameJp) VALUES (1, 'Dia', '昼勤'), (2, 'Noite', '夜勤');
+                UPDATE Shifts SET NamePt='Dia', NameJp='昼勤' WHERE Id=1;
+                UPDATE Shifts SET NamePt='Noite', NameJp='夜勤' WHERE Id=2;
+                INSERT OR IGNORE INTO Groups (Id, NamePt, NameJp) VALUES (1, 'Grupo', '組');
+                INSERT INTO Locals (NamePt, NameJp, ShortCode, SectorId) VALUES ('Posto', '作業場所', 'P1', @first);
+                INSERT INTO Operators (CodigoFJ, NameRomanji, NameNihongo, ShiftId, GroupId, SectorId, StartDate)
+                VALUES ('FJ-H1', 'Operador', '作業者', 2, 1, @first, '2025-01-01');
+                INSERT INTO HaidaiAssignments (ScheduleDate, ShiftId, SectorId, OperatorCodigoFJ, LocalId, AssignmentCode)
+                VALUES ('2026-11-29', 2, @first, 'FJ-H1',
+                    (SELECT Id FROM Locals WHERE SectorId=@first AND ShortCode='P1'), 'P1');
+                """, new { first });
+
+        var directory = Path.Combine(Path.GetDirectoryName(context.DatabasePath)!, "export");
+        var service = new HaidaiModuleService(context.Factory);
+        var firstDate = new DateTime(2026, 11, 29);
+        var nextDate = new DateTime(2026, 11, 30);
+        Assert.Throws<UnauthorizedAccessException>(() => service.ExportToDirectory(directory, nextDate, second, [first]));
+        service.ExportToDirectory(directory, firstDate, first, [first], shiftId: 2);
+
+        var main = Path.Combine(directory, "main.html");
+        var firstNight = Path.Combine(directory, "g-bareru-東-noite.html");
+        var firstDay = Path.Combine(directory, "g-bareru-東-dia.html");
+        Assert.Contains("<title>Haidai | G-Bareru &amp; 東 — Noite | 29/11/2026</title>", File.ReadAllText(firstNight));
+        Assert.Contains("aria-disabled=\"true\"", File.ReadAllText(firstNight));
+        Assert.DoesNotContain("g-bareru-%E6%9D%B1-dia.html", File.ReadAllText(main));
+        Assert.Contains("<b>1</b> operador escalado", File.ReadAllText(main));
+        Assert.Contains("Sem quadro publicado", File.ReadAllText(main));
+        service.ExportToDirectory(directory, nextDate, first, [first], shiftId: 1);
+        Assert.Contains("href=\"g-bareru-%E6%9D%B1-noite.html\">Noite</a>", File.ReadAllText(firstDay));
+        Assert.Contains("g-bareru-%E6%9D%B1-dia.html", File.ReadAllText(Path.Combine(directory, "haidai-navigation.js")));
+
+        // Adopt a previously published HTML whose title used the old interpolation marker.
+        File.WriteAllText(Path.Combine(directory, "haidai-teste-dia.html"),
+            """<title>{{E(title)}}</title><span>Data</span><strong>2026-11-28</strong>""");
+        var result = service.ExportToDirectory(directory, firstDate, first, [first], shiftId: 2);
+        Assert.Equal(new[] { firstNight, main }, result.Files);
+        var index = File.ReadAllText(main);
+        Assert.Contains("<title>Haidai | Escolher setor e turno</title>", index);
+        Assert.Contains("href=\"g-bareru-%E6%9D%B1-noite.html\"", index);
+        Assert.Contains("href=\"g-bareru-%E6%9D%B1-dia.html\"", index);
+        Assert.Contains("href=\"haidai-teste-dia.html\"", index);
+        Assert.DoesNotContain("haidai-teste-noite.html", index);
+        Assert.Contains("28/11/2026", index);
+        Assert.Contains("29/11/2026", index);
+        Assert.Contains("30/11/2026", index);
+        Assert.Contains("<b>1</b> operador escalado", index);
+        Assert.Contains("<b>0</b> operadores escalados", index);
+        Assert.Contains("Resumo indisponível", index);
+        Assert.Contains("href=\"main.html\">Todos os Haidai</a>", File.ReadAllText(firstNight));
+
+        service.ExportToDirectory(directory, nextDate, second, [second], shiftId: 1, locale: "ja-JP");
+        Assert.Contains("<title>Haidai | Haidai-Teste — 昼勤 | 2026/11/30</title>",
+            File.ReadAllText(Path.Combine(directory, "haidai-teste-dia.html")));
+        Assert.Contains("セクターとシフトを選択", File.ReadAllText(main));
+        Assert.Contains("g-bareru-%E6%9D%B1-noite.html", File.ReadAllText(main));
+        Assert.Contains("<b>1</b>", File.ReadAllText(main));
     }
 
     private static int AddSector(DatabaseTestContext context, string code)

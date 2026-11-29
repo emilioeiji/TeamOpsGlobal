@@ -6,39 +6,42 @@ var outputPath = args.FirstOrDefault()
 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
 
 var allRows = new List<HaidaiBoardRow>();
-var areas = Enumerable.Range(1, 11).Select(areaIndex =>
+var sparse = args.Contains("--sparse");
+var japanese = args.Contains("--ja");
+var areas = Enumerable.Range(1, sparse ? 3 : 11).Select(areaIndex =>
 {
-    var locationCount = areaIndex % 3 == 0 ? 3 : areaIndex % 2 == 0 ? 2 : 1;
+    var areaName = sparse ? new[] { "G-ECII", "G-PIS", "G-Maisena" }[areaIndex - 1] : $"Área operacional {areaIndex}";
+    var locationCount = sparse ? 3 - areaIndex : areaIndex % 3 == 0 ? 3 : areaIndex % 2 == 0 ? 2 : 1;
     var locations = Enumerable.Range(1, locationCount).Select(locationIndex =>
     {
-        var operatorCount = (areaIndex + locationIndex) % 5;
+        var operatorCount = sparse ? (areaIndex == 1 && locationIndex == 2 ? 0 : 1) : (areaIndex + locationIndex) % 9;
         var rows = Enumerable.Range(1, operatorCount)
             .Select(operatorIndex => CreateRow(areaIndex, locationIndex, operatorIndex))
             .ToList();
         allRows.AddRange(rows);
         return new HaidaiDisplayLocation(
             areaIndex * 100 + locationIndex,
-            locationIndex == 1 && areaIndex == 1
+            sparse ? (areaIndex == 1 ? $"G-Area{locationIndex}" : "G-PIS") : locationIndex == 1 && areaIndex == 1
                 ? "Local com denominação operacional extensa para teste"
                 : $"Local {areaIndex}.{locationIndex}",
-            $"L{areaIndex}{locationIndex}",
+            sparse ? (areaIndex == 1 ? $"G-Area{locationIndex}" : "G-PIS") : $"L{areaIndex}{locationIndex}",
             locationIndex,
-            rows);
+            rows) { NameJp = $"作業場所 {areaIndex}.{locationIndex}" };
     }).ToList();
 
     return new HaidaiDisplayArea(
         areaIndex,
-        $"AREA-{areaIndex:00}",
-        areaIndex == 1
+        sparse ? areaName : $"AREA-{areaIndex:00}",
+        !sparse && areaIndex == 1
             ? "Área de preparação e acabamento com nome longo"
-            : $"Área operacional {areaIndex}",
+            : areaName,
         $"エリア {areaIndex}",
         areaIndex,
         locations);
 }).ToList();
 
 var board = new HaidaiBoardPayload(
-    "2026-11-07",
+    "2026-11-29",
     1,
     1,
     new HaidaiSummary(allRows.Count, allRows.Count, 1, 1, 0, 0, allRows.Count(row => row.IsTrainee), 3),
@@ -47,12 +50,12 @@ var board = new HaidaiBoardPayload(
     areas);
 
 var html = HaidaiHtmlRenderer.Render(
-    "Setor Multissetor — Demonstração 4K",
-    "Turno diurno",
-    "#",
+    sparse ? "G-Bareru" : "Setor de demonstração",
+    japanese ? "夜勤" : "Noite",
     board,
     new HaidaiDisplaySettings(1, 3840, 2160, 8),
-    Path.Combine(Directory.GetCurrentDirectory(), "TeamOps.UI", "ui", "presence", "assets"));
+    Path.Combine(Directory.GetCurrentDirectory(), "TeamOps.UI", "ui", "presence", "assets"),
+    japanese ? "ja-JP" : "pt-BR");
 
 File.WriteAllText(outputPath, html, new UTF8Encoding(false));
 Console.WriteLine(Path.GetFullPath(outputPath));
@@ -64,7 +67,7 @@ static HaidaiBoardRow CreateRow(int areaIndex, int locationIndex, int operatorIn
     return new HaidaiBoardRow(
         code,
         operatorIndex == 3 ? "OPERADOR COM NOME EXTREMAMENTE LONGO" : $"Operador {areaIndex}.{locationIndex}.{operatorIndex}",
-        $"作業者 {operatorIndex}",
+        operatorIndex == 3 ? "長い氏名の表示確認のための作業者・山田太郎テスト" : $"作業者 {operatorIndex}",
         1,
         "Grupo demonstração",
         false,

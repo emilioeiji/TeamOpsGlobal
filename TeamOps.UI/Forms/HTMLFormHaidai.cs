@@ -560,14 +560,16 @@ namespace TeamOps.UI.Forms
                 ReadDate(root, "date"),
                 sectorId,
                 _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
-                displaySettings);
+                displaySettings,
+                shiftId: ReadNullableInt(root, "shiftId"),
+                locale: Program.CurrentLocale);
 
             PostJson(new
             {
                 type = "export_result",
                 data = new
                 {
-                    message = L("Arquivos exportados com sucesso.", "Export completed."),
+                    message = L("Arquivos exportados com sucesso.", "ファイルを出力しました。"),
                     directory = result.Directory,
                     files = result.Files
                 }
@@ -585,7 +587,8 @@ namespace TeamOps.UI.Forms
                 ReadInt(root, "shiftId"),
                 sectorId,
                 _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
-                displaySettings);
+                displaySettings,
+                Program.CurrentLocale);
 
             using var preview = new HTMLFormHaidaiPreview(
                 result.FilePath,

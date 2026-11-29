@@ -63,7 +63,8 @@ window.chrome?.webview?.addEventListener("message", event => {
 function bindEvents() {
     document.getElementById("btnRefresh").addEventListener("click", () => refreshContext(true));
     document.getElementById("btnSaveMonth").addEventListener("click", saveMonthPlan);
-    document.getElementById("btnExport").addEventListener("click", exportHtml);
+    document.getElementById("btnExport").addEventListener("click", () => exportHtml(false));
+    document.getElementById("btnExportShift").addEventListener("click", () => exportHtml(true));
     document.getElementById("btnPreview").addEventListener("click", previewHtml);
     document.getElementById("monthPicker").addEventListener("change", () => refreshContext(false));
     document.getElementById("dayPicker").addEventListener("change", onDayChanged);
@@ -205,6 +206,10 @@ function bindEvents() {
 
 function hydrateInit(data) {
     state.locale = data.locale === "ja-JP" ? "ja-JP" : "pt-BR";
+    if (state.locale === "ja-JP") {
+        document.getElementById("btnExport").textContent = "全シフトを出力";
+        document.getElementById("btnExportShift").textContent = "選択したシフトを出力";
+    }
     state.currentUser = data.currentUser || "-";
     state.currentOperatorName = data.currentOperatorName || "-";
     state.shifts = data.shifts || [];
@@ -324,12 +329,15 @@ function saveMonthPlan() {
     });
 }
 
-function exportHtml() {
+function exportHtml(selectedShiftOnly) {
     const month = getSelectedMonth();
+    const shiftId = selectedShiftOnly ? Number(document.getElementById("shiftPicker").value) : null;
+    if (selectedShiftOnly && !shiftId) return;
     showLoading();
     window.setTimeout(() => {
         post({
             action: "export_html",
+            shiftId,
             date: buildSelectedDateIso(month.year, month.month, state.selectedDay),
             sectorId: Number(document.getElementById("sectorPicker").value || 0),
             ...getDisplaySettings()
@@ -1380,11 +1388,13 @@ function hideNotice() {
 function showLoading() {
     document.getElementById("loadingOverlay").classList.remove("hidden");
     document.getElementById("btnExport").disabled = true;
+    document.getElementById("btnExportShift").disabled = true;
 }
 
 function hideLoading() {
     document.getElementById("loadingOverlay").classList.add("hidden");
     document.getElementById("btnExport").disabled = false;
+    document.getElementById("btnExportShift").disabled = false;
 }
 
 function post(payload) {
