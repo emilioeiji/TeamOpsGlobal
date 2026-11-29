@@ -85,7 +85,7 @@ namespace TeamOps.UI.Forms
         private void LoadInitialData()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.MasterCard, PermissionActions.View);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.MasterCard, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             using var conn = _factory.CreateOpenConnection();
 
             PostJson(new
@@ -218,7 +218,7 @@ namespace TeamOps.UI.Forms
 
         private void SendRows(System.Data.IDbConnection conn)
         {
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.MasterCard, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             PostJson(new
             {
                 type = "rows",

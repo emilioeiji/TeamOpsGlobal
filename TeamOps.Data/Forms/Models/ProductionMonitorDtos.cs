@@ -8,6 +8,7 @@ namespace TeamOps.UI.Forms.Models
         public DateTime Date { get; set; }
         public int ShiftId { get; set; }
         public int SectorId { get; set; }
+        public int[]? AuthorizedSectorIds { get; set; }
         public int LocalId { get; set; }
         public int MachineId { get; set; }
         public string MachineCode { get; set; } = string.Empty;

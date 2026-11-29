@@ -96,12 +96,13 @@ select {
 
 .filter-grid {
     display: grid;
-    grid-template-columns: 140px minmax(220px, 1.3fr) minmax(180px, 1fr) 150px 150px 120px;
+    grid-template-columns: max-content minmax(10rem, 1fr) minmax(12rem, 1.3fr) repeat(2, 10rem) max-content;
     gap: 12px;
     align-items: end;
 }
 
 .filter-field {
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -113,7 +114,14 @@ select {
     color: var(--color-text-muted);
 }
 
-.filter-field-wide {
+.operator-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.operator-controls #txtFJ {
+    width: 7rem;
     min-width: 0;
 }
 
@@ -139,10 +147,8 @@ select {
     color: #4a5d77;
 }
 
-.filter-actions {
-    display: flex;
-    align-items: end;
-    gap: 8px;
+.operator-controls button {
+    white-space: nowrap;
 }
 
 .btn-primary,
@@ -429,9 +435,23 @@ tbody tr:last-child td {
     background: #fbfdff;
 }
 
-@media (max-width: 1100px) {
+@media (min-width: 1440px) {
+    .filter-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) fit-content(18rem);
+        align-items: end;
+        gap: 16px;
+    }
+
+    .status-row {
+        margin: 0 0 3px;
+        overflow-wrap: anywhere;
+    }
+}
+
+@media (max-width: 1150px) {
     .filter-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: minmax(max-content, 1fr) repeat(2, minmax(0, 1fr));
     }
 }
 
@@ -458,12 +478,27 @@ tbody tr:last-child td {
         font-size: 24px;
     }
 
-    .filter-grid,
     .preview-grid {
         grid-template-columns: 1fr;
     }
 
     .modal {
         padding: 12px;
+    }
+}
+
+@media (max-width: 740px) {
+    .filter-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .operator-field {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 420px) {
+    .filter-grid {
+        grid-template-columns: minmax(0, 1fr);
     }
 }

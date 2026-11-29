@@ -105,6 +105,33 @@ namespace TeamOps.Services
             var readWatch = Stopwatch.StartNew();
             var bytes = File.ReadAllBytes(settings.FilePath);
             var fileHash = Convert.ToHexString(SHA256.HashData(bytes));
+            using var conn = _factory.CreateOpenConnection();
+
+            var existingImport = conn.QueryFirstOrDefault<Ec2ExistingImportRow>(
+                @"
+                    SELECT
+                        Id,
+                        RowsImported
+                    FROM Ec2AdministratorImports
+                    WHERE FileHash = @fileHash
+                      AND COALESCE(SourceType, 'Administrator') = 'Administrator'
+                    ORDER BY Id DESC
+                    LIMIT 1;",
+                new
+                {
+                    fileHash
+                });
+
+            var existingImportHasBrokenText = existingImport != null && ExistingImportHasBrokenText(conn, existingImport.Id);
+
+            if (existingImport != null && existingImport.RowsImported > 0 && !existingImportHasBrokenText)
+            {
+                Record(result, "Ec2ReadFile", readWatch);
+                result.Ec2ImportSkipped = true;
+                result.Ec2ImportMessage = "EC2 Administrator sem alteracao.";
+                return;
+            }
+
             var decoded = DecodeLines(bytes);
             var lines = decoded.Lines;
             result.Ec2EncodingDetected = decoded.EncodingName;
@@ -145,33 +172,6 @@ namespace TeamOps.Services
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Count();
 
-            using var conn = _factory.CreateOpenConnection();
-
-            var existingImport = conn.QueryFirstOrDefault<Ec2ExistingImportRow>(
-                @"
-                    SELECT
-                        Id,
-                        RowsImported
-                    FROM Ec2AdministratorImports
-                    WHERE FileHash = @fileHash
-                      AND COALESCE(SourceType, 'Administrator') = 'Administrator'
-                    ORDER BY Id DESC
-                    LIMIT 1;",
-                new
-                {
-                    fileHash
-                });
-
-            var existingImportHasBrokenText = existingImport != null && ExistingImportHasBrokenText(conn, existingImport.Id);
-
-            if (existingImport != null && existingImport.RowsImported > 0 && !existingImportHasBrokenText)
-            {
-                ReconcileCurrentStateForImport(conn, null, existingImport.Id, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
-                result.Ec2ImportSkipped = true;
-                result.Ec2ImportMessage = "EC2 Administrator sem alteracao.";
-                return;
-            }
-
             if (existingImport != null && existingImport.RowsImported <= 0 && parsedRows.Count == 0)
             {
                 result.Ec2ImportSkipped = true;
@@ -181,6 +181,15 @@ namespace TeamOps.Services
 
             var dbWatch = Stopwatch.StartNew();
             using var tx = conn.BeginTransaction();
+            var fileTime = fileInfo.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            if (conn.ExecuteScalar<bool>(@"SELECT EXISTS(SELECT 1 FROM Ec2AdministratorImports
+                    WHERE COALESCE(SourceType, 'Administrator')='Administrator'
+                      AND RowsImported > 0 AND FileLastWriteTime > @fileTime);", new { fileTime }, tx))
+            {
+                result.Ec2ImportSkipped = true;
+                result.Ec2ImportMessage = "Arquivo EC2 anterior ao ultimo snapshot valido.";
+                return;
+            }
 
             if (existingImport != null && (existingImport.RowsImported <= 0 || existingImportHasBrokenText) && parsedRows.Count > 0)
             {
@@ -514,40 +523,6 @@ namespace TeamOps.Services
             }
 
             return (snapshotAt - stoppedSince.Value).TotalMinutes >= stoppedIgnoreAfterMinutes;
-        }
-
-        private static void ReconcileCurrentStateForImport(
-            System.Data.IDbConnection conn,
-            System.Data.IDbTransaction? tx,
-            long importId,
-            string importedAt)
-        {
-            conn.Execute(
-                @"
-                    UPDATE Ec2MachineSnapshots
-                    SET LotNo = NULL
-                    WHERE ImportId = @importId;",
-                new { importId },
-                tx);
-
-            conn.Execute(
-                @"
-                    UPDATE Ec2MachineCurrentState
-                    SET
-                        ImportId = @importId,
-                        SourceType = 'Administrator',
-                        IsStale = 0,
-                        LotNo = NULL
-                    WHERE EXISTS (
-                        SELECT 1
-                        FROM Ec2MachineSnapshots s
-                        WHERE s.ImportId = @importId
-                          AND s.MachineId = Ec2MachineCurrentState.MachineId
-                    );",
-                new { importId },
-                tx);
-
-            MarkMachinesMissingFromLatestSnapshot(conn, tx, importId, importedAt);
         }
 
         private static void MarkMachinesMissingFromLatestSnapshot(

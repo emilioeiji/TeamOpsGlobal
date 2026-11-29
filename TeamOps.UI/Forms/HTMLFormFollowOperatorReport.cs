@@ -113,7 +113,7 @@ namespace TeamOps.UI.Forms
             }
 
             _authorization.Demand(_currentUser.Id, ModuleCodes.FollowUp, PermissionActions.View);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.FollowUp, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             var list = _followRepo.GetByOperatorWithJoins(_codigoFJ)
                 .Where(item => authorizedSectorIds.Contains(item.SectorId))
                 .ToList();

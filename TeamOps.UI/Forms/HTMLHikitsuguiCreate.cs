@@ -1,4 +1,4 @@
-﻿using Dapper;
+using Dapper;
 using Microsoft.Web.WebView2.Core;
 using System;
 using System.IO;
@@ -118,7 +118,7 @@ namespace TeamOps.UI.Forms
             );
 
             var authorizedSectorIds = new AuthorizationService(_factory)
-                .GetContext(_currentUser.Id)
+                .GetModuleContext(_currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui, Program.CurrentSession?.SelectedSectorId, TeamOps.Core.Security.PermissionActions.Create)
                 .AuthorizedSectorIds;
 
             var locals = conn.Query(

@@ -23,6 +23,21 @@ O banco usado pelo Probe vem do arquivo `.config` publicado, pela chave:
 
 Em producao, confirme que o `.config` do Probe aponta para o mesmo banco usado pelo TeamOps.
 
+## Arquivos de eventos por setor
+
+Configure as mesmas fontes no arquivo de configuração de cada executável que faz importação (TeamOps.UI e ProductionMonitorProbe). Reinicie o aplicativo após editar.
+
+```xml
+<add key="ProductionDadEventPath" value="\\servidor\producao\DAD\eventos_{yyyyMMdd}.txt" />
+<add key="ProductionGBareruEventPath" value="GBareru\eventos_atuais.log" />
+```
+
+Um caminho relativo parte de `ProductionEventsDirectory`. Caminhos locais absolutos e UNC também são aceitos. Use um nome fixo ou inclua `{yyMMdd}` ou `{yyyyMMdd}`. A importação normal procura ontem e hoje. Um nome fixo é lido uma vez por execução. Sem as chaves novas, os nomes anteriores continuam válidos. A extensão pode mudar, mas o conteúdo deve seguir o formato de eventos de cada linha (211D para DAD, 2400 para G-Bareru).
+
+Para ler diretamente do compartilhamento, deixe `ProductionImportBatchPath` vazio. Se usar um BAT próprio para copiar os arquivos, configure o caminho de destino produzido por ele e confira se o BAT copia a nova extensão. O arquivo do EC2 Administrator continua em `Ec2AdministratorFilePath`.
+
+O importador lê o conteúdo e calcula SHA-256. Quando o mesmo conteúdo já foi processado com sucesso para aquele caminho e setor, pula a interpretação e a deduplicação. O contador de arquivos sem alteração identifica esse caso. Uma reimportação explícita sempre verifica a fonte novamente.
+
 ## Comandos do ProductionMonitorProbe
 
 | Comando | Exemplo | O que faz | Quando usar |
@@ -53,7 +68,7 @@ Em producao, confirme que o `.config` do Probe aponta para o mesmo banco usado p
 - `--sector dad`: filtra o analytics para DAD.
 - `--sector gbareru` ou `--sector g-bareru`: filtra para G-Bareru.
 - `--sector 1`, `--sector 2`: aceita tambem o Id numerico do setor.
-- `--reimport`: opcional e destrutivo para o recorte informado; exige `--date`, limpa eventos/status do filtro e procura arquivos `YYMMDD_211D_E.txt` e `YYMMDD_2400_E.txt`.
+- `--reimport`: opcional e destrutivo para o recorte informado; exige `--date`, limpa eventos/status do filtro e procura os arquivos definidos em `ProductionDadEventPath` e `ProductionGBareruEventPath`.
 
 Exemplo de reprocessamento controlado por data:
 

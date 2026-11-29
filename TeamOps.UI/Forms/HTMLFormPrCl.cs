@@ -12,6 +12,7 @@ using TeamOps.Config;
 using TeamOps.Data.Db;
 using TeamOps.Data.Repositories;
 using TeamOps.Data.Security;
+using TeamOps.UI.Services;
 
 namespace TeamOps.UI.Forms
 {
@@ -22,6 +23,7 @@ namespace TeamOps.UI.Forms
         private readonly User _currentUser;
         private readonly AuthorizationService _authorization;
         private readonly bool _isPr;
+        private readonly int? _dashboardSectorId;
         private readonly Microsoft.Web.WebView2.WinForms.WebView2 _webView;
 
         public HTMLFormPrCl(SqliteConnectionFactory factory, User currentUser, Operator currentOperator, bool isPr)
@@ -30,6 +32,7 @@ namespace TeamOps.UI.Forms
             _currentUser = currentUser;
             _currentOperator = currentOperator;
             _isPr = isPr;
+            _dashboardSectorId = Program.CurrentSession?.SelectedSectorId;
             _authorization = new AuthorizationService(factory);
 
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -98,10 +101,11 @@ namespace TeamOps.UI.Forms
         private void SendInit()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.PrCl, PermissionActions.Create);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = GetCreateSectorIds(null);
             var sectors = new SectorRepository(_factory).GetAll()
                 .Where(item => authorizedSectorIds.Contains(item.Id))
-                .ToList();
+                .Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp })
+                .ToArray();
             var categories = _isPr
                 ? new PRCategoriaRepository(_factory).GetAll()
                 : new CLCategoriaRepository(_factory).GetAll();
@@ -121,7 +125,8 @@ namespace TeamOps.UI.Forms
                         : _currentOperator.NameNihongo,
                     emissionDate = DateTime.Now.ToString("yyyy-MM-dd"),
                     nextId = GetNextId(),
-                    sectors = sectors.Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp }),
+                    defaultSectorId = _dashboardSectorId,
+                    sectors,
                     categories = categories.Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp }),
                     priorities = priorities.Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp })
                 }
@@ -135,15 +140,31 @@ namespace TeamOps.UI.Forms
                 ReadInt(root, "categoryId"),
                 ReadInt(root, "priorityId"),
                 ReadString(root, "title").Trim(),
-                ReadString(root, "fileName").Trim());
+                ReadString(root, "fileName").Trim(),
+                root.TryGetProperty("operatorSectorIds", out var operatorSectorIds) && operatorSectorIds.ValueKind == JsonValueKind.Array
+                    ? operatorSectorIds.EnumerateArray().Select(item => item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var id) ? id : 0).ToArray()
+                    : []);
 
             ValidateInput(input);
-            _authorization.Demand(
-                _currentUser.Id,
-                ModuleCodes.PrCl,
-                PermissionActions.Create,
-                input.SectorId);
+            DemandDocumentSectors(input);
 
+            var template = ResolveTemplate(
+                _isPr ? "PRTemplate" : "CLTemplate",
+                _isPr ? "ModeloPR.xlsx" : "ModeloCL.xlsx");
+            var directory = StoragePathResolver.GetRequiredPath(_isPr ? "PRDirectory" : "CLDirectory");
+            Directory.CreateDirectory(directory);
+            var finalPath = Path.Combine(directory, input.FileName);
+            var temporaryPath = Path.Combine(directory, $"{Guid.NewGuid():N}.xlsx");
+            var priorities = _isPr
+                ? new PRPrioridadeRepository(_factory).GetAll()
+                : new CLPrioridadeRepository(_factory).GetAll();
+            var priority = priorities.FirstOrDefault(item => item.Id == input.PriorityId);
+            var emittedAt = DateTime.Now;
+
+            using var conn = _factory.CreateOpenConnection();
+            using var transaction = conn.BeginTransaction();
+            DemandDocumentSectors(input);
+            var operators = new OperatorRepository(_factory).GetActiveForDocument(input.OperatorSectorIds);
             var id = _isPr
                 ? new PRRepository(_factory).Add(new PR
                 {
@@ -152,9 +173,9 @@ namespace TeamOps.UI.Forms
                     PrioridadeId = input.PriorityId,
                     Titulo = input.Title,
                     NomeArquivo = input.FileName,
-                    DataEmissao = DateTime.Now,
+                    DataEmissao = emittedAt,
                     AutorCodigoFJ = _currentOperator.CodigoFJ
-                })
+                }, transaction)
                 : new CLRepository(_factory).Add(new CL
                 {
                     SetorId = input.SectorId,
@@ -162,51 +183,61 @@ namespace TeamOps.UI.Forms
                     PrioridadeId = input.PriorityId,
                     Titulo = input.Title,
                     NomeArquivo = input.FileName,
-                    DataEmissao = DateTime.Now,
+                    DataEmissao = emittedAt,
                     AutorCodigoFJ = _currentOperator.CodigoFJ
-                });
+                }, transaction);
 
-            var finalPath = GenerateExcel(id, input);
-            Process.Start(new ProcessStartInfo
+            var published = false;
+            try
             {
-                FileName = finalPath,
-                UseShellExecute = true
-            });
+                using (var workbook = new XLWorkbook(template))
+                {
+                    FillExcel(workbook, id, input, priority?.NamePt ?? string.Empty, emittedAt);
+                    PrClOperatorWorksheet.Fill(workbook, operators);
+                    workbook.SaveAs(temporaryPath);
+                }
+                File.Move(temporaryPath, finalPath);
+                published = true;
+                transaction.Commit();
+            }
+            catch
+            {
+                if (published) File.Delete(finalPath);
+                throw;
+            }
+            finally
+            {
+                File.Delete(temporaryPath);
+            }
 
             PostJson(new
             {
                 type = "saved",
                 data = new
                 {
-                    message = L("Documento salvo e arquivo gerado com sucesso.", "Document saved and file generated."),
+                    message = L("Documento salvo e arquivo gerado com sucesso.", "文書を保存し、ファイルを作成しました。"),
                     path = finalPath,
                     nextId = GetNextId()
                 }
             });
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = finalPath, UseShellExecute = true });
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                Trace.TraceError($"PR/CL: {ex}");
+            }
         }
 
-        private string GenerateExcel(int documentId, DocumentInput input)
+        private void FillExcel(XLWorkbook wb, int documentId, DocumentInput input, string priorityName, DateTime emittedAt)
         {
-            var template = ResolveTemplate(
-                _isPr ? "PRTemplate" : "CLTemplate",
-                _isPr ? "ModeloPR.xlsx" : "ModeloCL.xlsx");
-            var directory = StoragePathResolver.GetRequiredPath(_isPr ? "PRDirectory" : "CLDirectory");
-
-            Directory.CreateDirectory(directory);
-            var finalPath = Path.Combine(directory, input.FileName);
-            File.Copy(template, finalPath, overwrite: true);
-
-            using var wb = new XLWorkbook(finalPath);
             var ws = wb.Worksheet("PR\u6587\u66f8");
-            var priorities = _isPr
-                ? new PRPrioridadeRepository(_factory).GetAll()
-                : new CLPrioridadeRepository(_factory).GetAll();
-            var priority = priorities.FirstOrDefault(item => item.Id == input.PriorityId);
 
             ws.Cell("D4").Value = documentId;
             ws.Cell("F5").Value = input.Title;
-            ws.Cell("D1").Value = priority?.NamePt ?? string.Empty;
-            ws.Cell("T2").Value = DateTime.Now.ToString("yyyy-MM-dd");
+            ws.Cell("D1").Value = priorityName;
+            ws.Cell("T2").Value = emittedAt.ToString("yyyy-MM-dd");
             ws.Cell("T4").Value = string.IsNullOrWhiteSpace(_currentOperator.NameNihongo)
                 ? _currentOperator.NameRomanji
                 : _currentOperator.NameNihongo;
@@ -226,10 +257,6 @@ namespace TeamOps.UI.Forms
                     ws.Cell("N9").Value = "\u2714";
                     break;
             }
-
-            ExportOperators(wb, input.SectorId);
-            wb.Save();
-            return finalPath;
         }
 
         private static string ResolveTemplate(string settingKey, string bundledFileName)
@@ -255,31 +282,6 @@ namespace TeamOps.UI.Forms
             return configuredPath;
         }
 
-        private void ExportOperators(XLWorkbook wb, int sectorId)
-        {
-            var ws = wb.Worksheet("Operadores");
-            var operators = new OperatorRepository(_factory).GetAll()
-                .Where(op => op.Status && op.SectorId == sectorId)
-                .OrderBy(op => op.NameRomanji)
-                .ToList();
-
-            var dayRow = 3;
-            var nightRow = 3;
-            foreach (var op in operators)
-            {
-                if (op.ShiftId == 1)
-                {
-                    ws.Cell(dayRow, 2).Value = op.NameRomanji;
-                    dayRow++;
-                }
-                else if (op.ShiftId == 2)
-                {
-                    ws.Cell(nightRow, 3).Value = op.NameRomanji;
-                    nightRow++;
-                }
-            }
-        }
-
         private int GetNextId()
         {
             return _isPr
@@ -287,18 +289,33 @@ namespace TeamOps.UI.Forms
                 : new CLRepository(_factory).GetLastId() + 1;
         }
 
+        private System.Collections.Generic.IReadOnlySet<int> GetCreateSectorIds(int? sectorId) =>
+            _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.PrCl, sectorId, PermissionActions.Create).AuthorizedSectorIds;
+
+        private void DemandDocumentSectors(DocumentInput input)
+        {
+            var allowed = GetCreateSectorIds(null);
+            if (!allowed.Contains(input.SectorId) || input.OperatorSectorIds.Any(id => !allowed.Contains(id)))
+                throw new UnauthorizedAccessException(L("O acesso a um dos setores selecionados mudou. Revise a seleção.",
+                    "選択したセクターへのアクセス権が変更されました。選択内容を確認してください。"));
+        }
+
         private static void ValidateInput(DocumentInput input)
         {
             if (input.SectorId <= 0)
-                throw new InvalidOperationException(L("Selecione o setor.", "Select the sector."));
+                throw new InvalidOperationException(L("Selecione o setor responsável.", "担当セクターを選択してください。"));
+            if (input.OperatorSectorIds.Length == 0)
+                throw new InvalidOperationException(L("Selecione pelo menos um setor para a lista de operadores.", "作業者一覧に含めるセクターを一つ以上選択してください。"));
             if (input.CategoryId <= 0)
                 throw new InvalidOperationException(L("Selecione a categoria.", "Select the category."));
             if (input.PriorityId <= 0)
                 throw new InvalidOperationException(L("Selecione a prioridade.", "Select the priority."));
             if (string.IsNullOrWhiteSpace(input.Title))
                 throw new InvalidOperationException(L("Digite o titulo.", "Enter the title."));
-            if (string.IsNullOrWhiteSpace(input.FileName))
-                throw new InvalidOperationException(L("Nome do arquivo invalido.", "Invalid file name."));
+            if (string.IsNullOrWhiteSpace(input.FileName)
+                || !string.Equals(Path.GetExtension(input.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase)
+                || input.FileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new InvalidOperationException(L("Nome do arquivo inválido.", "ファイル名が無効です。"));
         }
 
         private void PostJson(object payload)
@@ -337,6 +354,6 @@ namespace TeamOps.UI.Forms
                 : pt;
         }
 
-        private sealed record DocumentInput(int SectorId, int CategoryId, int PriorityId, string Title, string FileName);
+        private sealed record DocumentInput(int SectorId, int CategoryId, int PriorityId, string Title, string FileName, int[] OperatorSectorIds);
     }
 }

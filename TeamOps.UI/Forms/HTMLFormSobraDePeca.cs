@@ -294,7 +294,8 @@ namespace TeamOps.UI.Forms
         }
 
         private int ResolveSobraDePecaSectorId() =>
-            new SectorCapabilityService(_factory).ResolveRequired(SectorFeatureCodes.SobraDePeca);
+            Program.CurrentSession?.SelectedSectorId
+            ?? throw new UnauthorizedAccessException(L("Selecione um setor autorizado no dashboard.", "ダッシュボードで許可されたセクターを選択してください。"));
 
         private void PostJson(object payload)
         {

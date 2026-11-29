@@ -171,7 +171,7 @@ namespace TeamOps.UI.Forms
         private void SendInit()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Haidai, PermissionActions.View);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             var defaultSectorId = Program.CurrentSession?.SelectedSectorId
                 ?? (authorizedSectorIds.Contains(_currentOperator.SectorId)
                     ? _currentOperator.SectorId
@@ -253,7 +253,7 @@ namespace TeamOps.UI.Forms
                 month,
                 shiftId,
                 sectorId,
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
 
             PostJson(new
             {
@@ -312,7 +312,7 @@ namespace TeamOps.UI.Forms
                 date,
                 shiftId,
                 sectorId,
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
 
             PostJson(new
             {
@@ -418,7 +418,7 @@ namespace TeamOps.UI.Forms
 
             _service.SaveMonthlyPlan(
                 new HaidaiMonthlySaveRequest(year, month, shiftId, sectorId, cells),
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
             SendMonthlyPlan(year, month, shiftId, sectorId);
             SendBoard(ReadDate(root, "selectedDate"), shiftId, sectorId);
             PostNotify(L("Plano mensal salvo.", "Monthly plan saved."));
@@ -446,7 +446,7 @@ namespace TeamOps.UI.Forms
                     ReadString(root, "notes"),
                     ReadBool(root, "isHolidayWork"),
                     ReadBool(root, "applyPairToMonth")),
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
 
             SendBoard(date, shiftId, sectorId);
             SendMonthlyPlan(date.Year, date.Month, shiftId, sectorId);
@@ -559,7 +559,7 @@ namespace TeamOps.UI.Forms
             var result = _service.ExportSector(
                 ReadDate(root, "date"),
                 sectorId,
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds,
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
                 displaySettings);
 
             PostJson(new
@@ -584,7 +584,7 @@ namespace TeamOps.UI.Forms
                 ReadDate(root, "date"),
                 ReadInt(root, "shiftId"),
                 sectorId,
-                _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds,
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
                 displaySettings);
 
             using var preview = new HTMLFormHaidaiPreview(
@@ -644,11 +644,10 @@ namespace TeamOps.UI.Forms
 
         private void Demand(string action, int sectorId)
         {
-            _authorization.DemandSectorOrAggregate(
-                _currentUser.Id,
-                ModuleCodes.Haidai,
-                action,
-                sectorId);
+            var sectors = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai,
+                Program.CurrentSession?.SelectedSectorId, action).AuthorizedSectorIds;
+            if (!sectors.Contains(sectorId))
+                throw new UnauthorizedAccessException(L("Setor fora do escopo autorizado.", "許可された範囲外のセクターです。"));
         }
 
         private void DemandOperator(string action, string codigoFJ)
@@ -664,7 +663,7 @@ namespace TeamOps.UI.Forms
             cmd.Parameters.AddWithValue("@codigoFJ", codigoFJ?.Trim() ?? string.Empty);
             var value = cmd.ExecuteScalar()
                 ?? throw new InvalidOperationException(L("Operador nao encontrado.", "Operator not found."));
-            Demand(action, Convert.ToInt32(value));
+            _authorization.Demand(_currentUser.Id, ModuleCodes.Haidai, action, Convert.ToInt32(value));
         }
 
         private void DemandLocal(string action, int? localId)

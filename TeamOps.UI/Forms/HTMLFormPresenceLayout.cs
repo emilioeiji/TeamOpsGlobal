@@ -470,15 +470,8 @@ namespace TeamOps.UI.Forms
 
         private HashSet<int> GetVisibleSectorIds()
         {
-            var context = _authorization.GetContext(_currentUser.Id);
-            if (string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal))
-                return context.AuthorizedSectorIds.ToHashSet();
-
-            var selectedSectorId = Program.CurrentSession?.SelectedSectorId;
-            if (!selectedSectorId.HasValue || !context.AuthorizedSectorIds.Contains(selectedSectorId.Value))
-                throw new UnauthorizedAccessException(L("Selecione um setor autorizado no dashboard.", "ダッシュボードで許可されたセクターを選択してください。"));
-
-            return [selectedSectorId.Value];
+            var context = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Presence, Program.CurrentSession?.SelectedSectorId);
+            return context.AuthorizedSectorIds.ToHashSet();
         }
 
         private IReadOnlyList<SectorDefinition> GetSectorDefinitions(IReadOnlySet<int> sectorIds)

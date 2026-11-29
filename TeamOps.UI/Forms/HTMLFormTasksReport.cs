@@ -98,14 +98,11 @@ namespace TeamOps.UI.Forms
         private void LoadInitial()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Tasks, PermissionActions.View);
-            var context = _authorization.GetContext(_currentUser.Id);
+            var context = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Tasks, Program.CurrentSession?.SelectedSectorId);
             using var conn = _factory.CreateOpenConnection();
 
             var filter = CreateDefaultFilter();
-            filter.SectorId = Program.CurrentSession?.SelectedSectorId
-                ?? (string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal)
-                    ? 0
-                    : context.AuthorizedSectorIds.FirstOrDefault());
+            filter.SectorId = Program.CurrentSession?.SelectedSectorId ?? 0;
 
             PostJson(new
             {
@@ -113,7 +110,7 @@ namespace TeamOps.UI.Forms
                 data = new
                 {
                     locale = Program.CurrentLocale,
-                    allowAggregate = string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal),
+                    allowAggregate = Program.CurrentSession?.SelectedSectorId == null,
                     filters = new
                     {
                         shifts = QueryShifts(conn).ToList(),
@@ -152,7 +149,7 @@ namespace TeamOps.UI.Forms
                 ModuleCodes.Tasks,
                 PermissionActions.View,
                 filter.SectorId);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Tasks, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             using var conn = _factory.CreateOpenConnection();
 
             var rows = QueryTasks(conn, filter, authorizedSectorIds).ToList();
@@ -203,7 +200,7 @@ namespace TeamOps.UI.Forms
                 TaskId = taskId,
                 Start = DateTime.MinValue,
                 End = DateTime.MaxValue
-            }, _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds).FirstOrDefault();
+            }, _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Tasks, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds).FirstOrDefault();
 
             if (row == null)
                 throw new InvalidOperationException(L("Task nao encontrada.", "Task \u304c\u898b\u3064\u304b\u308a\u307e\u305b\u3093\u3002"));

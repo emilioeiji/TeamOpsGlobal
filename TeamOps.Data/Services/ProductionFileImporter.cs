@@ -17,7 +17,7 @@ namespace TeamOps.Services
 {
     public sealed class ProductionFileImporter
     {
-        private static readonly string[] FileSuffixes = { "211D", "2400" };
+
         private static readonly StringComparer TextComparer = StringComparer.OrdinalIgnoreCase;
 
         private readonly SqliteConnectionFactory _factory;
@@ -42,35 +42,83 @@ namespace TeamOps.Services
 
         public ProductionImportResult ImportLatest(ProductionImportOptions? options = null)
         {
+            return ImportLatest(LoadSettings(), options);
+        }
+
+        internal ProductionImportResult ImportLatest(ProductionImportSettings settings, ProductionImportOptions? options)
+        {
             var totalWatch = Stopwatch.StartNew();
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
-            var settings = LoadSettings();
             var result = new ProductionImportResult();
 
             var batchWatch = Stopwatch.StartNew();
+            using var batchLock = AcquireBatchLock(settings);
             ExecuteBatchIfConfigured(settings, result);
             Record(result, "Batch", batchWatch);
 
             var discoverWatch = Stopwatch.StartNew();
             var importDates = ResolveImportDates(options);
-            var files = importDates
-                .SelectMany(date => FileSuffixes.Select(suffix => Path.Combine(settings.EventsDirectory, $"{date:yyMMdd}_{suffix}_E.txt")))
-                .Where(File.Exists)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var files = new Dictionary<string, int>(TextComparer);
+            foreach (var date in importDates)
+            {
+                AddSource(settings.DadEventPath, _sectorIds.Dad, date);
+                AddSource(settings.GBareruEventPath, _sectorIds.GBareru, date);
+            }
+
+            void AddSource(string pattern, int sectorId, DateTime date)
+            {
+                var expanded = pattern.Replace("{yyMMdd}", date.ToString("yyMMdd", CultureInfo.InvariantCulture))
+                    .Replace("{yyyyMMdd}", date.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
+                if (expanded.Contains('{') || expanded.Contains('}'))
+                    throw new InvalidOperationException($"Modelo de nome de arquivo de producao invalido: {pattern}");
+
+                var path = StoragePathResolver.Resolve(expanded, settings.EventsDirectory, AppContext.BaseDirectory);
+                if (!files.TryAdd(path, sectorId) && files[path] != sectorId)
+                    throw new InvalidOperationException($"DAD e G-Bareru apontam para o mesmo arquivo: {path}");
+            }
             Record(result, "DiscoverFiles", discoverWatch);
 
             var parsedRows = new List<ParsedLine>();
             var readElapsed = 0L;
             var parseElapsed = 0L;
-            foreach (var filePath in files)
+            var openWatch = Stopwatch.StartNew();
+            using var conn = _factory.CreateOpenConnection();
+            Record(result, "OpenConnection", openWatch);
+            var verified = new List<(string Path, int SectorId, string Hash)>();
+            var processed = new List<(string Path, int SectorId, string Hash)>();
+            foreach (var (filePath, sectorId) in files)
             {
-                result.FilesRead++;
+                if (!File.Exists(filePath))
+                {
+                    PushError(result, $"Arquivo de eventos ausente ou inacessivel: {filePath}");
+                    continue;
+                }
+                var isDadFile = sectorId == _sectorIds.Dad;
 
                 var readWatch = Stopwatch.StartNew();
-                var lines = ReadAllLines(filePath);
+                byte[] bytes;
+                try
+                {
+                    bytes = File.ReadAllBytes(filePath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    PushError(result, $"Arquivo de eventos indisponivel: {filePath} ({ex.Message})");
+                    continue;
+                }
+                result.FilesRead++;
+                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+                if (options?.CleanExistingEvents != true && IsProcessed(filePath, sectorId, hash))
+                {
+                    verified.Add((filePath, sectorId, hash));
+                    result.UnchangedEventFiles++;
+                    readElapsed += readWatch.ElapsedMilliseconds;
+                    continue;
+                }
+                var lines = DecodeLines(bytes);
+                if (lines.Length == 0)
+                    PushError(result, $"Arquivo vazio ou formato de eventos invalido: {filePath}");
+                var validFile = lines.Length > 0;
                 readWatch.Stop();
                 readElapsed += readWatch.ElapsedMilliseconds;
 
@@ -78,14 +126,15 @@ namespace TeamOps.Services
                 foreach (var line in lines)
                 {
                     result.LinesRead++;
-                    var isDadFile = IsDadEventFile(filePath);
                     if (isDadFile)
                     {
                         result.DadLinesRead++;
                     }
 
-                    if (!TryParseLine(filePath, line, out var parsed, out var ignoreReason))
+                    if (!TryParseLine(filePath, line, out var parsed, out var ignoreReason) || parsed.SectorId != sectorId)
                     {
+                        validFile = false;
+                        if (ignoreReason.Length == 0) ignoreReason = $"Linha de processo inesperada em {filePath}: {parsed.LineCode}";
                         result.Ignored++;
                         if (isDadFile)
                         {
@@ -99,6 +148,7 @@ namespace TeamOps.Services
                     parsed.SourceFile = Path.GetFileName(filePath);
                     parsedRows.Add(parsed);
                 }
+                if (validFile) processed.Add((filePath, sectorId, hash));
                 parseWatch.Stop();
                 parseElapsed += parseWatch.ElapsedMilliseconds;
             }
@@ -127,31 +177,40 @@ namespace TeamOps.Services
                 }
 
                 var cleanupDate = options.CleanupFilter.Date.Date;
-                var hasFileForCleanupDate = files.Any(path =>
-                    Path.GetFileName(path).StartsWith(cleanupDate.ToString("yyMMdd", CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase));
-                if (!hasFileForCleanupDate)
+                var sectors = options.CleanupFilter.SectorId > 0
+                    ? new[] { options.CleanupFilter.SectorId }
+                    : new[] { _sectorIds.Dad, _sectorIds.GBareru };
+                foreach (var sector in sectors)
                 {
-                    throw new InvalidOperationException($"Reimportacao cancelada: nenhum arquivo de eventos do dia {cleanupDate:yyyy-MM-dd} foi encontrado apos executar o BAT.");
+                    if (!processed.Any(file => file.SectorId == sector) ||
+                        !parsedRows.Any(row => row.SectorId == sector && row.EventDateTime.Date == cleanupDate))
+                        throw new InvalidOperationException($"Reimportacao cancelada: fonte ausente, invalida ou sem dados para o setor {sector} em {cleanupDate:yyyy-MM-dd}.");
                 }
             }
 
-            var openWatch = Stopwatch.StartNew();
-            using var conn = _factory.CreateOpenConnection();
-            Record(result, "OpenConnection", openWatch);
+            var cleanup = options?.CleanExistingEvents == true ? options.CleanupFilter : null;
+            if (cleanup != null)
+                parsedRows.RemoveAll(row => row.EventDateTime.Date != cleanup.Date.Date || (cleanup.SectorId > 0 && row.SectorId != cleanup.SectorId));
+
+            bool IsProcessed(string path, int sectorId, string hash, System.Data.IDbTransaction? transaction = null)
+                => conn.ExecuteScalar<bool>("SELECT EXISTS(SELECT 1 FROM ProductionEventFiles WHERE Path=@path AND SectorId=@sectorId AND Hash=@hash);",
+                    new { path, sectorId, hash }, transaction);
 
             var txWatch = Stopwatch.StartNew();
             using var tx = conn.BeginTransaction();
             Record(result, "BeginTransaction", txWatch);
+            if (verified.Any(file => !IsProcessed(file.Path, file.SectorId, file.Hash, tx)))
+                throw new InvalidOperationException("Os eventos foram alterados durante a leitura. Repita a importacao.");
 
             if (options?.CleanExistingEvents == true && options.CleanupFilter != null)
             {
                 var cleanupWatch = Stopwatch.StartNew();
-                CleanupExistingEvents(conn, tx, options.CleanupFilter, result);
+                CleanupExistingEvents(conn, tx, options.CleanupFilter, parsedRows, result);
                 Record(result, "Cleanup", cleanupWatch);
             }
 
             var loadMachinesWatch = Stopwatch.StartNew();
-            var machineCache = conn.Query<Machine>(
+            var machineCache = parsedRows.Count == 0 ? new Dictionary<string, Machine>(TextComparer) : conn.Query<Machine>(
                     @"
                         SELECT
                             Id,
@@ -179,7 +238,7 @@ namespace TeamOps.Services
             Record(result, "LoadMachines", loadMachinesWatch);
 
             var loadStatusesWatch = Stopwatch.StartNew();
-            var knownStatusCodes = conn.Query<StatusKeyRow>(
+            var knownStatusCodes = parsedRows.Count == 0 ? new HashSet<string>(TextComparer) : conn.Query<StatusKeyRow>(
                     "SELECT SectorId, StatusCode FROM MachineStatuses;",
                     transaction: tx)
                 .ToList()
@@ -200,6 +259,7 @@ namespace TeamOps.Services
             var machineEvents = new List<MachineEvent>(parsedRows.Count);
             var touchedMachineIds = new HashSet<int>();
             var importNow = DateTime.Now;
+            var linkFailed = false;
             foreach (var parsed in parsedRows)
             {
                 try
@@ -222,6 +282,9 @@ namespace TeamOps.Services
                         machineCache[machineKey] = machine;
                     }
 
+                    if (cleanup != null && ((cleanup.MachineId > 0 && machine.Id != cleanup.MachineId)
+                        || (cleanup.LocalId > 0 && machine.LocalId != cleanup.LocalId)))
+                        continue;
                     var statusKey = BuildStatusKey(parsed.SectorId, parsed.StatusCode);
                     if (!knownStatusCodes.Contains(statusKey))
                     {
@@ -250,6 +313,8 @@ namespace TeamOps.Services
                 }
                 catch (Exception ex)
                 {
+                    if (options?.CleanExistingEvents == true) throw;
+                    linkFailed = true;
                     result.Ignored++;
                     if (parsed.SectorId == _sectorIds.Dad)
                     {
@@ -288,6 +353,10 @@ namespace TeamOps.Services
             Record(result, "RefreshCurrentStatus", refreshWatch);
 
             var commitWatch = Stopwatch.StartNew();
+            if (cleanup == null && !linkFailed)
+                foreach (var file in processed)
+                    conn.Execute("INSERT OR REPLACE INTO ProductionEventFiles (Path, SectorId, Hash) VALUES (@path, @sectorId, @hash);",
+                        new { path = file.Path, sectorId = file.SectorId, hash = file.Hash }, tx);
             tx.Commit();
             Record(result, "Commit", commitWatch);
 
@@ -374,9 +443,8 @@ namespace TeamOps.Services
             return candidates;
         }
 
-        private static string[] ReadAllLines(string filePath)
+        private static string[] DecodeLines(byte[] raw)
         {
-            var raw = File.ReadAllBytes(filePath);
 
             foreach (var encoding in new[]
             {
@@ -564,12 +632,6 @@ namespace TeamOps.Services
                         && character != '\uFEFF')
                     .ToArray())
                 .ToUpperInvariant();
-        }
-
-        private static bool IsDadEventFile(string filePath)
-        {
-            var fileName = Path.GetFileName(filePath);
-            return fileName.Contains("_211D_", StringComparison.OrdinalIgnoreCase);
         }
 
         private static void TrackDadIgnored(ProductionImportResult result, string filePath, string line, string reason)
@@ -836,11 +898,30 @@ namespace TeamOps.Services
 
             return new ProductionImportSettings(
                 eventsDirectory,
+                ConfigurationManager.AppSettings["ProductionDadEventPath"] ?? "{yyMMdd}_211D_E.txt",
+                ConfigurationManager.AppSettings["ProductionGBareruEventPath"] ?? "{yyMMdd}_2400_E.txt",
                 batchPath,
                 completionFile,
                 sourceEventsDirectory,
                 sourceDatDirectory,
                 timeoutSeconds);
+        }
+
+        private static FileStream? AcquireBatchLock(ProductionImportSettings settings)
+        {
+            if (string.IsNullOrWhiteSpace(settings.BatchPath)) return null;
+            var lockPath = string.IsNullOrWhiteSpace(settings.CompletionFile)
+                ? Path.Combine(settings.EventsDirectory, ".teamops-production.lock")
+                : settings.CompletionFile + ".lock";
+            Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33)
+            {
+                throw new InvalidOperationException("Outra importacao esta usando a mesma pasta de coleta. Aguarde a conclusao.", ex);
+            }
         }
 
         private static void ExecuteBatchIfConfigured(ProductionImportSettings settings, ProductionImportResult result)
@@ -931,6 +1012,7 @@ namespace TeamOps.Services
             System.Data.IDbConnection conn,
             System.Data.IDbTransaction tx,
             ProductionDashboardFilter filter,
+            IReadOnlyList<ParsedLine> replacement,
             ProductionImportResult result)
         {
             var start = filter.Date.Date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
@@ -966,6 +1048,19 @@ namespace TeamOps.Services
                 .Distinct()
                 .ToList();
 
+            var ranges = replacement.Where(row => row.EventDateTime.Date == filter.Date.Date)
+                .GroupBy(row => (row.LineCode, row.MachineCode))
+                .ToDictionary(group => group.Key, group => (First: group.Min(row => row.EventDateTime), Last: group.Max(row => row.EventDateTime)));
+            var existingRanges = conn.Query<(string Line, string Machine, DateTime First, DateTime Last)>(
+                $"SELECT LineCode, MachineCode, MIN(EventDateTime), MAX(EventDateTime) FROM MachineEvents {conditions} GROUP BY LineCode, MachineCode;",
+                parameters, tx);
+            foreach (var range in existingRanges)
+            {
+                if (!ranges.TryGetValue((NormalizeCodeForImport(range.Line), NormalizeCodeForImport(range.Machine)), out var incoming)
+                    || incoming.First > range.First || incoming.Last < range.Last)
+                    throw new InvalidOperationException($"Reimportacao cancelada: arquivo incompleto para {range.Line}/{range.Machine}.");
+            }
+
             var deletedEvents = conn.Execute(
                 $@"DELETE FROM MachineEvents {conditions};",
                 parameters,
@@ -984,8 +1079,10 @@ namespace TeamOps.Services
             result.CleanupMessage = $"Limpeza executada: {deletedEvents} evento(s) e {deletedCurrent} status atual(is) removidos.";
         }
 
-        private readonly record struct ProductionImportSettings(
+        internal readonly record struct ProductionImportSettings(
             string EventsDirectory,
+            string DadEventPath,
+            string GBareruEventPath,
             string BatchPath,
             string CompletionFile,
             string SourceEventsDirectory,

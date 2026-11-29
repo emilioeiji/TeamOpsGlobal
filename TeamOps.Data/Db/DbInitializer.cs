@@ -1,4 +1,4 @@
-﻿// Project: TeamOps.Data
+// Project: TeamOps.Data
 // File: Db/DbInitializer.cs
 using Microsoft.Data.Sqlite;
 using System;
@@ -141,7 +141,10 @@ namespace TeamOps.Data.Db
             new(11, "Security integrity", "TeamOps.Data.Migrations.V2_0011_SecurityIntegrity.sql"),
             new(12, "Dynamic Haidai display", "TeamOps.Data.Migrations.V2_0012_HaidaiDynamicDisplay.sql"),
             new(13, "Operator identity and Hikitsugui profile audiences", "TeamOps.Data.Migrations.V2_0013_OperatorIdentityAndHikitsuguiProfiles.sql"),
-            new(14, "Operator management permission", "TeamOps.Data.Migrations.V2_0014_OperatorManagementPermission.sql")
+            new(14, "Operator management permission", "TeamOps.Data.Migrations.V2_0014_OperatorManagementPermission.sql"),
+            new(15, "Sector module availability", "TeamOps.Data.Migrations.V2_0015_SectorModuleAvailability.sql"),
+            new(16, "Individual administrative access", "TeamOps.Data.Migrations.V2_0016_IndividualAdministrativeAccess.sql"),
+            new(17, "Processed production event files", "TeamOps.Data.Migrations.V2_0017_ProductionEventFiles.sql")
         ];
 
         private static void DemandCleanOrVersionedDatabase(SqliteConnection conn)

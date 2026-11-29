@@ -79,15 +79,12 @@ namespace TeamOps.UI.Forms
         private void LoadInitial()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.MasterCard, PermissionActions.View);
-            var context = _authorization.GetContext(_currentUser.Id);
+            var context = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.MasterCard, Program.CurrentSession?.SelectedSectorId);
             var authorizedSectorIds = context.AuthorizedSectorIds;
             using var conn = _factory.CreateOpenConnection();
 
             var filter = MasterCardModuleService.CreateDefaultFilter();
-            filter.SectorId = Program.CurrentSession?.SelectedSectorId
-                ?? (string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal)
-                    ? 0
-                    : authorizedSectorIds.FirstOrDefault());
+            filter.SectorId = Program.CurrentSession?.SelectedSectorId ?? 0;
 
             PostJson(new
             {
@@ -95,7 +92,7 @@ namespace TeamOps.UI.Forms
                 data = new
                 {
                     locale = Program.CurrentLocale,
-                    allowAggregate = string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal),
+                    allowAggregate = Program.CurrentSession?.SelectedSectorId == null,
                     filters = new
                     {
                         statuses = MasterCardModuleService.QueryStatuses().ToList(),
@@ -128,7 +125,7 @@ namespace TeamOps.UI.Forms
                 ModuleCodes.MasterCard,
                 PermissionActions.View,
                 filter.SectorId);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.MasterCard, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             using var conn = _factory.CreateOpenConnection();
 
             var rows = MasterCardModuleService.QueryReportRows(conn, filter)

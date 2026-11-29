@@ -15,10 +15,12 @@ namespace TeamOps.Data.Repositories
             _factory = factory;
         }
 
-        public int Add(PR pr)
+        public int Add(PR pr, SqliteTransaction? transaction = null)
         {
-            using var conn = _factory.CreateOpenConnection();
+            using var ownedConnection = transaction == null ? _factory.CreateOpenConnection() : null;
+            var conn = ownedConnection ?? transaction!.Connection!;
             using var cmd = conn.CreateCommand();
+            cmd.Transaction = transaction;
 
             cmd.CommandText = @"
                 INSERT INTO PR

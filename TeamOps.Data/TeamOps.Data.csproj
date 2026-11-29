@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
@@ -12,6 +12,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TeamOps.Tests" />
+    <EmbeddedResource Include="Migrations\V2_0017_ProductionEventFiles.sql" />
     <EmbeddedResource Include="Migrations\InitialSchema.sql">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </EmbeddedResource>
@@ -28,6 +30,8 @@
     <EmbeddedResource Include="Migrations\V2_0012_HaidaiDynamicDisplay.sql" />
     <EmbeddedResource Include="Migrations\V2_0013_OperatorIdentityAndHikitsuguiProfiles.sql" />
     <EmbeddedResource Include="Migrations\V2_0014_OperatorManagementPermission.sql" />
+    <EmbeddedResource Include="Migrations\V2_0015_SectorModuleAvailability.sql" />
+    <EmbeddedResource Include="Migrations\V2_0016_IndividualAdministrativeAccess.sql" />
   </ItemGroup>
 
   <ItemGroup>

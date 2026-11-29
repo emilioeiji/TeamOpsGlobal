@@ -131,7 +131,7 @@ namespace TeamOps.Data.Security
 
         public IReadOnlyList<HikitsuguiOrganizationAudienceOption> GetTargetableOrganizationUnits(int actorUserId)
         {
-            var context = _authorization.GetContext(actorUserId);
+            var context = _authorization.GetModuleContext(actorUserId, ModuleCodes.Hikitsugui);
             if (!_authorization.IsAllowed(actorUserId, ModuleCodes.Hikitsugui, PermissionActions.Create))
                 return [];
 
@@ -182,7 +182,7 @@ namespace TeamOps.Data.Security
 
         public bool CanView(int userId, int hikitsuguiId)
         {
-            var context = _authorization.GetContext(userId);
+            var context = _authorization.GetModuleContext(userId, ModuleCodes.Hikitsugui);
             if (!_authorization.IsAllowed(userId, ModuleCodes.Hikitsugui, PermissionActions.View))
                 return false;
 

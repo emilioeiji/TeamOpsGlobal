@@ -16,9 +16,12 @@ namespace TeamOps.Services
 
         private readonly SqliteConnectionFactory _factory;
 
+        private readonly int? _dadSectorId;
+
         public ProductionAnalyticsService(SqliteConnectionFactory factory)
         {
             _factory = factory;
+            _dadSectorId = new SectorCapabilityService(factory).TryResolve(SectorFeatureCodes.ProductionDadImport);
         }
 
         public ProductionShiftPeriod GetShiftPeriod(DateTime date, string shiftName)
@@ -91,6 +94,7 @@ namespace TeamOps.Services
                     LEFT JOIN Sectors s ON s.Id = m.SectorId
                     WHERE COALESCE(m.IsActive, 1) = 1
                       AND (@sectorId <= 0 OR m.SectorId = @sectorId)
+                      AND (@restrictSectors = 0 OR m.SectorId IN @authorizedSectorIds)
                       AND (@localId <= 0 OR m.LocalId = @localId)
                       AND (@machineId <= 0 OR m.Id = @machineId)
                     ORDER BY
@@ -102,6 +106,8 @@ namespace TeamOps.Services
                     new
                     {
                         sectorId = filter.SectorId,
+                        restrictSectors = filter.AuthorizedSectorIds != null,
+                        authorizedSectorIds = filter.AuthorizedSectorIds ?? [],
                         localId = filter.LocalId,
                         machineId = filter.MachineId
                     }).ToList(), out queryMachinesMs);
@@ -359,9 +365,12 @@ namespace TeamOps.Services
                     MachineNameJp = machine.MachineNameJp
                 };
 
+                var eventIndex = 0;
+                var statusCode = 1;
                 foreach (var moment in cellMoments)
                 {
-                    var statusCode = ResolveStatusAt(machineEvents, moment);
+                    while (eventIndex < machineEvents.Count && machineEvents[eventIndex].EventDateTime <= moment)
+                        statusCode = machineEvents[eventIndex++].StatusCode;
                     var displayCode = NormalizeStatusCode(machine.SectorId, statusCode, statusDefinitions);
                     timelineRow.Cells.Add(new ProductionTimelineCellDto
                     {
@@ -703,6 +712,8 @@ namespace TeamOps.Services
                     WHERE date(ha.ScheduleDate) BETWEEN date(@startDate) AND date(@endDate)
                       AND ha.ShiftId = @shiftId
                       AND ha.OperatorCodigoFJ = @codigoFJ
+                      AND (@sectorId <= 0 OR ha.SectorId = @sectorId)
+                      AND (@restrictSectors = 0 OR ha.SectorId IN @authorizedSectorIds)
                       AND COALESCE(ha.IsLineupActive, 1) = 1
                       AND COALESCE(ha.LocalId, 0) > 0
                       AND (@localId <= 0 OR ha.LocalId = @localId)
@@ -713,6 +724,9 @@ namespace TeamOps.Services
                     endDate = operationalDate.ToString("yyyy-MM-dd"),
                     shiftId = filter.ShiftId,
                     codigoFJ = operatorCodigoFJ.Trim(),
+                    sectorId = filter.SectorId,
+                    restrictSectors = filter.AuthorizedSectorIds != null,
+                    authorizedSectorIds = filter.AuthorizedSectorIds ?? [],
                     localId = filter.LocalId
                 }
             ).ToList();
@@ -751,6 +765,7 @@ namespace TeamOps.Services
                     LEFT JOIN Sectors s ON s.Id = m.SectorId
                     WHERE COALESCE(m.IsActive, 1) = 1
                       AND (@sectorId <= 0 OR m.SectorId = @sectorId)
+                      AND (@restrictSectors = 0 OR m.SectorId IN @authorizedSectorIds)
                       AND (@localId <= 0 OR m.LocalId = @localId)
                       AND (@machineId <= 0 OR m.Id = @machineId)
                       AND m.LocalId IN @assignedLocalIds
@@ -758,6 +773,8 @@ namespace TeamOps.Services
                 new
                 {
                     sectorId = filter.SectorId,
+                    restrictSectors = filter.AuthorizedSectorIds != null,
+                    authorizedSectorIds = filter.AuthorizedSectorIds ?? [],
                     localId = filter.LocalId,
                     machineId = filter.MachineId,
                     assignedLocalIds
@@ -1063,7 +1080,7 @@ namespace TeamOps.Services
                 .ToDictionary(group => group.Key, group => group.First());
         }
 
-        private static List<ProductionMachineSummaryDto> BuildMachineSummaries(
+        private List<ProductionMachineSummaryDto> BuildMachineSummaries(
             IReadOnlyCollection<MachineRow> machines,
             IReadOnlyDictionary<int, StatusRow> statusRows,
             IReadOnlyDictionary<int, List<EventRow>> eventsByMachine,
@@ -1464,7 +1481,7 @@ namespace TeamOps.Services
             return cells;
         }
 
-        private static ProductionMetrics CalculateMetrics(
+        private ProductionMetrics CalculateMetrics(
             IReadOnlyList<EventRow> machineEvents,
             int? machineSectorId,
             IReadOnlyDictionary<string, StatusDefinitionRow> statusDefinitions,
@@ -1780,23 +1797,8 @@ namespace TeamOps.Services
             return new DateTime(value.Year, value.Month, value.Day, value.Hour, roundedMinute, 0, value.Kind);
         }
 
-        private static int ResolveStatusAt(
-            IReadOnlyList<EventRow> machineEvents,
-            DateTime moment)
-        {
-            for (var index = machineEvents.Count - 1; index >= 0; index--)
-            {
-                if (machineEvents[index].EventDateTime <= moment)
-                {
-                    return machineEvents[index].StatusCode;
-                }
-            }
-
-            return 1;
-        }
-
-        private static bool IsDadSector(int? sectorId)
-            => sectorId.GetValueOrDefault() == 2;
+        private bool IsDadSector(int? sectorId)
+            => sectorId.HasValue && sectorId == _dadSectorId;
 
         private static void AddMinutes(
             StatusDefinitionRow statusDefinition,

@@ -20,16 +20,15 @@
     <main class="page-shell">
         <section class="filter-card">
             <div class="filter-grid">
-                <div class="filter-field">
+                <div class="filter-field operator-field">
                     <label for="txtFJ">Codigo FJ</label>
-                    <input id="txtFJ" class="input input-compact" type="text" maxlength="7" autocomplete="off" placeholder="FJ00000">
+                    <div class="operator-controls">
+                        <input id="txtFJ" class="input input-compact" type="text" maxlength="7" autocomplete="off" placeholder="FJ00000">
+                        <button id="btnSair" type="button" class="btn-secondary hidden">Trocar operador</button>
+                    </div>
                 </div>
 
-                <div class="filter-actions">
-                    <button id="btnSair" type="button" class="btn-secondary hidden">Trocar operador</button>
-                </div>
-
-                <div class="filter-field filter-field-wide">
+                <div class="filter-field">
                     <label for="txtNome">Nome</label>
                     <input id="txtNome" class="input input-compact" type="text" disabled>
                 </div>
@@ -51,12 +50,10 @@
                     <input id="dtFinal" class="input input-compact" type="date">
                 </div>
 
-                <div class="filter-actions filter-actions-end">
-                    <button id="btnFiltrar" type="button" class="btn-primary">Filtrar</button>
-                </div>
+                <button id="btnFiltrar" type="button" class="btn-primary">Filtrar</button>
             </div>
 
-            <div class="status-row">
+            <div class="status-row" role="status">
                 <span id="statusBadge" class="status-badge">Informe o codigo FJ para iniciar.</span>
             </div>
         </section>

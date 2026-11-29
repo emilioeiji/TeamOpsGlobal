@@ -18,7 +18,7 @@ namespace TeamOps.Data.Security
             using var userCommand = conn.CreateCommand();
             userCommand.CommandText = @"
                 SELECT u.Id, COALESCE(u.CodigoFJ, ''), p.Code, p.HierarchyRank,
-                       p.ScopeMode, u.ReferenceNodeId
+                       p.ScopeMode, u.ReferenceNodeId, u.AdminAccessEnabled
                 FROM Users u
                 JOIN AccessProfiles p ON p.Id = u.ProfileId AND p.IsActive = 1
                 JOIN OrganizationNodes reference ON reference.Id = u.ReferenceNodeId AND reference.IsActive = 1
@@ -30,6 +30,7 @@ namespace TeamOps.Data.Security
             string profileCode;
             int hierarchyRank;
             string scopeMode;
+            bool? adminAccessEnabled;
             using (var reader = userCommand.ExecuteReader())
             {
                 if (!reader.Read())
@@ -40,6 +41,7 @@ namespace TeamOps.Data.Security
                 hierarchyRank = reader.GetInt32(3);
                 scopeMode = reader.GetString(4);
                 referenceNodeId = reader.GetInt32(5);
+                adminAccessEnabled = reader.IsDBNull(6) ? null : reader.GetInt32(6) == 1;
             }
 
             var sectorIds = scopeMode == "OrganizationTree"
@@ -52,6 +54,7 @@ namespace TeamOps.Data.Security
                 CodigoFJ = codigoFJ,
                 ProfileCode = profileCode,
                 HierarchyRank = hierarchyRank,
+                AdminAccessEnabled = adminAccessEnabled,
                 ScopeMode = scopeMode,
                 ReferenceNodeId = referenceNodeId,
                 AuthorizedSectorIds = sectorIds
@@ -63,6 +66,9 @@ namespace TeamOps.Data.Security
             var context = GetContext(userId);
             if (sectorId.HasValue && !context.AuthorizedSectorIds.Contains(sectorId.Value))
                 return false;
+
+            var administrativeOverride = AdministrativeAccessPolicy.GetOverride(context, Normalize(moduleCode), Normalize(actionCode));
+            if (administrativeOverride.HasValue) return administrativeOverride.Value;
 
             using var conn = _factory.CreateOpenConnection();
             using var cmd = conn.CreateCommand();
@@ -79,7 +85,40 @@ namespace TeamOps.Data.Security
             cmd.Parameters.AddWithValue("@userId", userId);
             cmd.Parameters.AddWithValue("@moduleCode", Normalize(moduleCode));
             cmd.Parameters.AddWithValue("@actionCode", Normalize(actionCode));
-            return (long)cmd.ExecuteScalar()! == 1;
+            if ((long)cmd.ExecuteScalar()! != 1)
+                return false;
+            // Without a sector this method checks the permission matrix only.
+            // Lists and aggregate views must obtain their effective scope through GetModuleContext.
+            if (!sectorId.HasValue)
+                return true;
+            if (DashboardResourceCatalog.IsGlobal(Normalize(moduleCode)))
+                return true;
+            var applicable = new SectorModuleAvailabilityService(_factory)
+                .Filter(Normalize(moduleCode), context.AuthorizedSectorIds);
+            return sectorId.HasValue ? applicable.Contains(sectorId.Value) : applicable.Count > 0;
+        }
+
+        public UserAccessContext GetModuleContext(int userId, string moduleCode, int? selectedSectorId = null,
+            string actionCode = PermissionActions.View)
+        {
+            var context = GetContext(userId);
+            var ids = IsAllowed(userId, moduleCode, actionCode)
+                ? new SectorModuleAvailabilityService(_factory).Filter(moduleCode, ResolveSelectedSectors(context, selectedSectorId))
+                : [];
+            return new UserAccessContext
+            {
+                UserId = context.UserId, CodigoFJ = context.CodigoFJ, ProfileCode = context.ProfileCode,
+                HierarchyRank = context.HierarchyRank, ScopeMode = context.ScopeMode,
+                AdminAccessEnabled = context.AdminAccessEnabled,
+                ReferenceNodeId = context.ReferenceNodeId, AuthorizedSectorIds = ids
+            };
+        }
+
+        internal static IReadOnlySet<int> ResolveSelectedSectors(UserAccessContext context, int? selectedSectorId)
+        {
+            if (selectedSectorId is not int id)
+                return context.AuthorizedSectorIds;
+            return context.AuthorizedSectorIds.Contains(id) ? new HashSet<int> { id } : new HashSet<int>();
         }
 
         public IReadOnlyList<SectorAccessOption> GetAuthorizedSectors(UserAccessContext context)
@@ -123,11 +162,8 @@ namespace TeamOps.Data.Security
                 return;
             }
 
-            var context = GetContext(userId);
-            if (!string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal))
-                throw new UnauthorizedAccessException("Este perfil deve informar um setor explicito.");
-
-            Demand(userId, moduleCode, actionCode);
+            if (sectorId != 0 || GetModuleContext(userId, moduleCode, null, actionCode).AuthorizedSectorIds.Count == 0)
+                throw new UnauthorizedAccessException("Nenhum setor autorizado para a operação solicitada.");
         }
 
         private static HashSet<int> GetTreeSectorIds(Microsoft.Data.Sqlite.SqliteConnection conn, int referenceNodeId)

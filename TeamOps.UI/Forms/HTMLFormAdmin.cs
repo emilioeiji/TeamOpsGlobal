@@ -97,10 +97,13 @@ namespace TeamOps.UI.Forms
             }
             catch (Exception ex)
             {
+                System.Diagnostics.Trace.TraceError($"Admin WebView: {ex}");
                 PostJson(new
                 {
                     type = "error",
-                    message = ex.Message
+                    message = ex is UnauthorizedAccessException
+                        ? L("Você não tem permissão para esta operação.", "この操作を実行する権限がありません。")
+                        : ex.Message
                 });
             }
         }
@@ -227,6 +230,7 @@ namespace TeamOps.UI.Forms
                     new { id = 3, namePt = "Parado", nameJp = "停止" },
                     new { id = 4, namePt = "Erro", nameJp = "エラー" }
                 },
+                dashboardModules = DashboardResourceCatalog.ConfigurableModules.Select(item => new { id = item.Module, namePt = item.TitlePt, nameJp = item.TitleJp }).ToArray(),
                 sectorFeatures = new[]
                 {
                     new { id = SectorFeatureCodes.ProductionGBareruImport, namePt = "Importacao Producao - formato G-Bareru", nameJp = "Production Import - G-Bareru format" },
@@ -383,7 +387,7 @@ namespace TeamOps.UI.Forms
                 DemandRequestedScope(conn, entity, values, PermissionActions.Edit);
                 var parameters = entity.BuildParameters(conn, values, id);
                 using var transaction = conn.BeginTransaction();
-                if (conn.Execute(entity.UpdateSql, parameters, transaction) != 1)
+                if (TeamOps.UI.Services.AdminUpdateCommand.Execute(conn, transaction, entity.UpdateSql, parameters, id) != 1)
                     throw new InvalidOperationException(L("Registro nao encontrado para atualizacao.", "更新対象が見つかりません。"));
                 WriteAdminAudit(conn, transaction, "AdminUpdated", entityKey, id);
                 transaction.Commit();
@@ -535,6 +539,7 @@ namespace TeamOps.UI.Forms
                 "machine" => conn.ExecuteScalar<int?>("SELECT SectorId FROM Machines WHERE Id = @id;", new { id }),
                 "machine_status" => conn.ExecuteScalar<int?>("SELECT SectorId FROM MachineStatuses WHERE Id = @id;", new { id }),
                 "production_procedure_time" => conn.ExecuteScalar<int?>("SELECT SectorId FROM ProductionProcedureTimes WHERE Id = @id;", new { id }),
+                "sector_module" => conn.ExecuteScalar<int?>("SELECT SectorId FROM SectorModuleAvailability WHERE Id = @id;", new { id }),
                 "sector_capability" => conn.ExecuteScalar<int?>("SELECT SectorId FROM SectorCapabilities WHERE Id = @id;", new { id }),
                 _ => null
             };
@@ -610,6 +615,7 @@ namespace TeamOps.UI.Forms
                 ConfigureScope(CreateMachineStatusEntity(), AdminEntityScope.SectorOrGlobal),
                 CreatePartCodeStyleEntity(),
                 ConfigureScope(CreateSectorCapabilityEntity(), AdminEntityScope.Sector),
+                ConfigureScope(CreateSectorModuleEntity(), AdminEntityScope.Sector),
                 ConfigureScope(CreateProductionProcedureTimeEntity(), AdminEntityScope.Sector),
                 CreateNameEntity(
                     "category", "production",
@@ -911,16 +917,63 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@textColorHex", textColorHex);
                     parameters.Add("@description", string.IsNullOrWhiteSpace(description) ? null : description);
                     parameters.Add("@isActive", isActive ? 1 : 0);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
 
                     return parameters;
                 }
             };
         }
 
+        private static AdminEntityDefinition CreateSectorModuleEntity()
+        {
+            return new AdminEntityDefinition
+            {
+                Key = "sector_module", Group = "core",
+                TitlePt = "Recursos por Setor", TitleJp = "セクター別機能",
+                DescriptionPt = "Excecoes por setor: sem registro, recursos comuns ficam disponiveis; Producao exige habilitacao e Sobra de Peca exige processo associado. Excluir restaura o padrao. Permissoes continuam obrigatorias.",
+                DescriptionJp = "セクター別の有効・無効設定。削除すると標準設定に戻ります。利用権限は別途必要です。",
+                Fields =
+                {
+                    new AdminFieldDefinition("sectorId", "Setor", "セクター", "select", true, "sectors"),
+                    new AdminFieldDefinition("moduleCode", "Recurso", "機能", "select", true, "dashboardModules"),
+                    new AdminFieldDefinition("isEnabled", "Habilitado", "有効", "checkbox", false)
+                },
+                Columns =
+                {
+                    new AdminColumnDefinition("sectorNamePt", "sectorNameJp", "Setor", "セクター"),
+                    new AdminColumnDefinition("moduleCode", null, "Recurso", "機能"),
+                    new AdminColumnDefinition("activeLabelPt", "activeLabelJp", "Disponibilidade", "状態")
+                },
+                QueryRows = conn => conn.Query(@"
+                    SELECT a.Id AS id, a.SectorId AS sectorId, a.ModuleCode AS moduleCode,
+                           a.IsEnabled AS isEnabled, s.NamePt AS sectorNamePt, s.NameJp AS sectorNameJp,
+                           CASE a.IsEnabled WHEN 1 THEN 'Habilitado' ELSE 'Desabilitado' END AS activeLabelPt,
+                           CASE a.IsEnabled WHEN 1 THEN '有効' ELSE '無効' END AS activeLabelJp
+                    FROM SectorModuleAvailability a JOIN Sectors s ON s.Id = a.SectorId
+                    ORDER BY s.NamePt, a.ModuleCode;"),
+                InsertSql = "INSERT INTO SectorModuleAvailability (SectorId, ModuleCode, IsEnabled) VALUES (@sectorId, @moduleCode, @isEnabled);",
+                UpdateSql = "UPDATE SectorModuleAvailability SET SectorId=@sectorId, ModuleCode=@moduleCode, IsEnabled=@isEnabled, UpdatedAt=CURRENT_TIMESTAMP WHERE Id=@id;",
+                DeleteSql = "DELETE FROM SectorModuleAvailability WHERE Id=@id;",
+                BuildParameters = (conn, values, currentId) =>
+                {
+                    var sectorId = ReadInt(values, "sectorId");
+                    var moduleCode = ReadString(values, "moduleCode").Trim().ToLowerInvariant();
+                    var isEnabled = ReadBool(values, "isEnabled", true);
+                    if (!DashboardResourceCatalog.ConfigurableModules.Any(item => item.Module == moduleCode))
+                        throw new InvalidOperationException(L("Recurso invalido.", "無効な機能です。"));
+                    if (conn.ExecuteScalar<int>("SELECT COUNT(*) FROM Sectors WHERE Id=@sectorId AND IsActive=1;", new { sectorId }) != 1)
+                        throw new InvalidOperationException(L("Selecione um setor ativo.", "有効なセクターを選択してください。"));
+                    if (isEnabled && moduleCode == ModuleCodes.SobraDePeca && conn.ExecuteScalar<int>(@"
+                        SELECT COUNT(*) FROM SectorCapabilities WHERE SectorId=@sectorId
+                        AND FeatureCode='sobra-de-peca' AND IsActive=1;", new { sectorId }) == 0)
+                        throw new InvalidOperationException(L("Associe primeiro o processo Sobra de Peca ao setor.", "先に製品残りの工程を設定してください。"));
+                    if (conn.ExecuteScalar<int>(@"SELECT COUNT(*) FROM SectorModuleAvailability WHERE SectorId=@sectorId
+                        AND ModuleCode=@moduleCode AND (@currentId IS NULL OR Id<>@currentId);", new { sectorId, moduleCode, currentId }) > 0)
+                        throw new InvalidOperationException(L("Este recurso ja possui configuracao neste setor.", "この機能は設定済みです。"));
+                    var parameters = new DynamicParameters(new { sectorId, moduleCode, isEnabled = isEnabled ? 1 : 0 });
+                    return parameters;
+                }
+            };
+        }
         private static AdminEntityDefinition CreateSectorCapabilityEntity()
         {
             return new AdminEntityDefinition
@@ -1009,8 +1062,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@sectorId", sectorId);
                     parameters.Add("@featureCode", featureCode);
                     parameters.Add("@isActive", isActive ? 1 : 0);
-                    if (currentId.HasValue)
-                        parameters.Add("@id", currentId.Value);
                     return parameters;
                 }
             };
@@ -1133,10 +1184,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@procedureCode", procedureCode);
                     parameters.Add("@standardMinutes", standardMinutes);
                     parameters.Add("@isActive", isActive ? 1 : 0);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
 
                     return parameters;
                 }
@@ -1308,10 +1355,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@haidaiAreaId", haidaiAreaId);
                     parameters.Add("@sortOrder", sortOrder);
                     parameters.Add("@isActive", isActive ? 1 : 0);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
                     return parameters;
                 }
             };
@@ -1376,7 +1419,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@nameJp", nameJp);
                     parameters.Add("@sortOrder", ReadInt(values, "sortOrder"));
                     parameters.Add("@isActive", ReadBool(values, "isActive", true) ? 1 : 0);
-                    if (currentId.HasValue) parameters.Add("@id", currentId.Value);
                     return parameters;
                 }
             };
@@ -1556,10 +1598,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@sectorId", sectorId > 0 ? sectorId : null);
                     parameters.Add("@localId", localId > 0 ? localId : null);
                     parameters.Add("@isActive", isActive ? 1 : 0);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
                     return parameters;
                 }
             };
@@ -1699,10 +1737,6 @@ namespace TeamOps.UI.Forms
                     parameters.Add("@colorHex", colorHex);
                     parameters.Add("@textColorHex", textColorHex);
                     parameters.Add("@sortOrder", statusCode);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
                     return parameters;
                 }
             };
@@ -1817,10 +1851,6 @@ namespace TeamOps.UI.Forms
                     var parameters = new DynamicParameters();
                     parameters.Add("@nameRomanji", nameRomanji);
                     parameters.Add("@nameNihongo", nameNihongo);
-                    if (currentId.HasValue)
-                    {
-                        parameters.Add("@id", currentId.Value);
-                    }
                     return parameters;
                 }
             };

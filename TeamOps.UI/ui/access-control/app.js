@@ -13,9 +13,12 @@ let permissionRows = [];
 let currentModalMode = "create";
 let editingLogin = "";
 let passwordTargetLogin = "";
+let canGrantAdminAccess = false;
 
 const I18N = {
     "pt-BR": {
+        adminAccessLabel: "Acesso administrativo",
+        adminAccessHelp: "Disponivel para GL ou superior. Somente Diretor pode alterar; o acesso respeita os setores autorizados.",
         documentTitle: "Controle de Acesso",
         headerBar: "Controle de Acesso",
         eyebrow: "Administracao de Usuarios",
@@ -76,6 +79,8 @@ const I18N = {
         selectPasswordUser: "Selecione um usuario para redefinir a senha."
     },
     "ja-JP": {
+        adminAccessLabel: "管理アクセス",
+        adminAccessHelp: "GL以上が対象です。変更はディレクターのみ可能です。許可されたセクターの範囲で利用できます。",
         documentTitle: "\u30a2\u30af\u30bb\u30b9\u7ba1\u7406",
         headerBar: "\u30a2\u30af\u30bb\u30b9\u7ba1\u7406",
         eyebrow: "\u30e6\u30fc\u30b6\u30fc\u7ba1\u7406",
@@ -229,6 +234,7 @@ window.chrome.webview.addEventListener("message", event => {
 });
 
 function hydrateScreen(payload) {
+    canGrantAdminAccess = payload.canGrantAdminAccess === true;
     profiles = payload.profiles || [];
     organizationNodes = payload.organizationNodes || [];
     sectors = payload.sectors || [];
@@ -346,7 +352,7 @@ function fillSelect(id, items, valueField, textField) {
 
 function renderMetrics(items) {
     document.getElementById("metricTotal").textContent = String(items.length);
-    document.getElementById("metricAdmins").textContent = String(items.filter(item => item.profileCode === "MANAGER").length);
+    document.getElementById("metricAdmins").textContent = String(items.filter(item => item.adminAccessEnabled === true).length);
     document.getElementById("metricManagers").textContent = String(items.filter(item => ["MANAGER", "SV"].includes(item.profileCode)).length);
 }
 
@@ -459,6 +465,7 @@ function openEditModal(login) {
     document.getElementById("cmbReferenceNode").value = String(user.referenceNodeId || "");
     setSelectedValues("cmbSectorIds", user.sectorIds || []);
     document.getElementById("chkIsActive").checked = user.isActive !== false;
+    document.getElementById("chkAdminAccess").checked = user.adminAccessEnabled === true;
     document.getElementById("txtPassword").value = "";
     document.getElementById("txtConfirmPassword").value = "";
 
@@ -492,6 +499,7 @@ function resetUserForm() {
     document.getElementById("cmbReferenceNode").value = "";
     setSelectedValues("cmbSectorIds", []);
     document.getElementById("chkIsActive").checked = true;
+    document.getElementById("chkAdminAccess").checked = false;
     document.getElementById("txtPassword").value = "";
     document.getElementById("txtConfirmPassword").value = "";
     syncUserModeState();
@@ -534,6 +542,7 @@ function buildUserPayload(includePassword) {
         referenceNodeId: Number(document.getElementById("cmbReferenceNode").value || 0),
         sectorIds: getSelectedValues("cmbSectorIds"),
         isActive: document.getElementById("chkIsActive").checked,
+        adminAccessEnabled: canGrantAdminAccess ? document.getElementById("chkAdminAccess").checked : null,
         password: includePassword ? document.getElementById("txtPassword").value : "",
         confirmPassword: includePassword ? document.getElementById("txtConfirmPassword").value : ""
     };
@@ -576,6 +585,10 @@ function submitPasswordReset() {
 
 function syncScopeMode() {
     const profile = profiles.find(item => item.code === document.getElementById("cmbProfile").value);
+    const eligibleForAdmin = Number(profile?.rank || 0) >= 3;
+    const admin = document.getElementById("chkAdminAccess");
+    admin.disabled = !canGrantAdminAccess || !eligibleForAdmin;
+    if (!eligibleForAdmin) admin.checked = false;
     const assigned = profile?.scopeMode === "AssignedSectors";
     document.getElementById("sectorAccessGroup").classList.toggle("hidden", !assigned);
     document.getElementById("cmbSectorIds").disabled = !assigned;

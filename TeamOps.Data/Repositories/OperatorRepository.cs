@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using Dapper;
 using Microsoft.Data.Sqlite;
 using TeamOps.Core.Entities;
 using TeamOps.Data.Db;
@@ -126,6 +127,21 @@ namespace TeamOps.Data.Repositories
 
             return list;
         }
+
+        public IReadOnlyList<DocumentOperator> GetActiveForDocument(IReadOnlyCollection<int> sectorIds)
+        {
+            using var conn = _factory.CreateOpenConnection();
+            return conn.Query<DocumentOperator>(@"
+                SELECT o.CodigoFJ, o.NameRomanji, o.ShiftId
+                FROM Operators o
+                WHERE o.Status = 1
+                  AND (o.SectorId IN @sectorIds OR (o.OperatorType = 'Relief' AND EXISTS (
+                      SELECT 1 FROM OperatorSectorAssignments a
+                      WHERE a.OperatorCodigoFJ = o.CodigoFJ AND a.SectorId IN @sectorIds)))
+                ORDER BY o.NameRomanji, o.CodigoFJ;", new { sectorIds }).AsList();
+        }
+
+        public sealed record DocumentOperator(string CodigoFJ, string NameRomanji, long ShiftId);
 
         public void Update(Operator op)
         {

@@ -1,4 +1,4 @@
-﻿using Dapper;
+using Dapper;
 using Microsoft.Web.WebView2.Core;
 using System;
 using System.IO;
@@ -96,8 +96,7 @@ namespace TeamOps.UI.Forms
                               ORDER BY Id;"
                         );
 
-                        var authorizedSectorIds = Program.CurrentSession?.Access.AuthorizedSectorIds
-                            ?? throw new InvalidOperationException("Sessao de acesso nao inicializada.");
+                        var authorizedSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
 
                         var operators = conn.Query(
                             @"SELECT
@@ -741,6 +740,7 @@ namespace TeamOps.UI.Forms
             var start = DateTime.TryParse(dtInicial, out var parsedStart) ? parsedStart.Date : DateTime.Today.AddDays(-31);
             var end = DateTime.TryParse(dtFinal, out var parsedEnd) ? parsedEnd.Date.AddDays(1) : DateTime.Today.AddDays(1);
             var visibleIds = _audienceService.GetVisibleMessageIds(_currentUser.Id, start, end);
+            var visibleSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
 
             var rows = conn.Query(sql, new
             {
@@ -754,6 +754,7 @@ namespace TeamOps.UI.Forms
                 codigoFJ = _currentLeader.CodigoFJ,
                 search
             }).Where(row => visibleIds.Contains((int)row.Id))
+              .Where(row => visibleSectorIds.Any(id => _audienceService.IsTargetedToSector((int)row.Id, id)))
               .Where(row => sectorId == 0 || _audienceService.IsTargetedToSector((int)row.Id, sectorId))
               .Select(row => new
             {

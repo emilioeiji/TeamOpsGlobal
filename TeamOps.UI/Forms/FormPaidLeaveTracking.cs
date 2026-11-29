@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Text.Json;
 using System.Windows.Forms;
@@ -55,7 +55,7 @@ namespace TeamOps.UI.Forms
                 switch (msg.action)
                 {
                     case "paidleave_load":
-                        var authorizedSectorIds = _authorization.GetAuthorizedSectorIds(_currentUser.Id);
+                        var authorizedSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, ModuleCodes.PaidLeave, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds.ToArray();
                         SendPermissions();
                         RefreshTable(0);
                         SendJsonFromSql("select_operators.sql", new { AuthorizedSectorIds = authorizedSectorIds });
@@ -218,7 +218,7 @@ namespace TeamOps.UI.Forms
 
         private void RefreshTable(int shiftId)
         {
-            var authorizedSectorIds = _authorization.GetAuthorizedSectorIds(_currentUser.Id);
+            var authorizedSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, ModuleCodes.PaidLeave, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds.ToArray();
             SendJsonFromSql("select_all_by_shift.sql", new
             {
                 ShiftId = Math.Max(shiftId, 0),

@@ -10,14 +10,15 @@ namespace TeamOps.Tests;
 public sealed class AuthorizationTests
 {
     [Fact]
-    public void AssignedProfile_CannotRequestAggregateScope()
+    public void AssignedProfile_CanRequestAggregateScopeButCannotUseUnknownSector()
     {
         using var context = new DatabaseTestContext();
         var userId = CreateUser(context, "GL", "5552", "DAD", "G-BARERU");
         var authorization = new AuthorizationService(context.Factory);
 
+        authorization.DemandSectorOrAggregate(userId, ModuleCodes.Haidai, PermissionActions.View, 0);
         Assert.Throws<UnauthorizedAccessException>(() =>
-            authorization.DemandSectorOrAggregate(userId, ModuleCodes.Haidai, PermissionActions.View, 0));
+            authorization.DemandSectorOrAggregate(userId, ModuleCodes.Haidai, PermissionActions.View, int.MaxValue));
         authorization.DemandSectorOrAggregate(
             userId,
             ModuleCodes.Haidai,

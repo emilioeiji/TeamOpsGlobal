@@ -2,19 +2,16 @@ namespace TeamOps.Core.Security
 {
     public sealed class UserSession
     {
-        public UserSession(UserAccessContext access, IReadOnlyList<SectorAccessOption> sectors)
+        public UserSession(UserAccessContext access, IReadOnlyList<SectorAccessOption> sectors, int? previousSectorId = null)
         {
             Access = access;
             Sectors = sectors;
-            CanUseAggregateScope = string.Equals(access.ScopeMode, "OrganizationTree", StringComparison.Ordinal);
-            SelectedSectorId = sectors.Count == 1 || !CanUseAggregateScope && sectors.Count > 0
-                ? sectors[0].Id
-                : null;
+            SelectedSectorId = previousSectorId ?? (sectors.Count == 1 ? sectors[0].Id : null);
         }
 
         public UserAccessContext Access { get; }
         public IReadOnlyList<SectorAccessOption> Sectors { get; }
-        public bool CanUseAggregateScope { get; }
+        public bool CanUseAggregateScope => Sectors.Count > 1;
         public int? SelectedSectorId { get; private set; }
 
         public void SelectSector(int? sectorId)
@@ -22,7 +19,7 @@ namespace TeamOps.Core.Security
             if (!sectorId.HasValue)
             {
                 if (!CanUseAggregateScope)
-                    throw new UnauthorizedAccessException("Este perfil deve selecionar um setor explicito.");
+                    throw new UnauthorizedAccessException("A seleção de todos exige mais de um setor autorizado.");
                 SelectedSectorId = null;
                 return;
             }

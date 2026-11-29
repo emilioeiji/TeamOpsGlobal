@@ -85,8 +85,7 @@ namespace TeamOps.UI.Forms
         private void LoadInitial()
         {
             using var conn = _factory.CreateOpenConnection();
-            var sectorId = ResolveSobraDePecaSectorId();
-            DemandView(sectorId);
+            var sectorIds = GetViewSectorIds();
             var filter = CreateDefaultFilter();
 
             PostJson(new
@@ -100,8 +99,12 @@ namespace TeamOps.UI.Forms
                         shifts = conn.Query(
                             @"SELECT Id AS id, COALESCE(NamePt, '') AS namePt, COALESCE(NULLIF(NameJp, ''), NamePt, '') AS nameJp FROM Shifts ORDER BY Id;").ToList(),
                         machines = conn.Query(
-                            @"SELECT Id AS id, COALESCE(NamePt, '') AS namePt, COALESCE(NULLIF(NameJp, ''), NamePt, '') AS nameJp FROM Machines WHERE SectorId = @sectorId AND COALESCE(IsActive, 1) = 1 ORDER BY NamePt;",
-                            new { sectorId }).ToList()
+                            @"SELECT m.Id AS id,
+                                CASE WHEN @aggregate THEN s.NamePt || ' / ' ELSE '' END || COALESCE(m.NamePt, '') AS namePt,
+                                CASE WHEN @aggregate THEN COALESCE(NULLIF(s.NameJp, ''), s.NamePt) || ' / ' ELSE '' END || COALESCE(NULLIF(m.NameJp, ''), m.NamePt, '') AS nameJp
+                              FROM Machines m JOIN Sectors s ON s.Id = m.SectorId
+                              WHERE m.SectorId IN @sectorIds AND COALESCE(m.IsActive, 1) = 1 ORDER BY namePt;",
+                            new { sectorIds, aggregate = sectorIds.Length > 1 }).ToList()
                     },
                     defaults = new
                     {
@@ -121,8 +124,7 @@ namespace TeamOps.UI.Forms
         private void SendRows(SobraReportFilter filter)
         {
             using var conn = _factory.CreateOpenConnection();
-            var sectorId = ResolveSobraDePecaSectorId();
-            DemandView(sectorId);
+            var sectorIds = GetViewSectorIds();
             var rows = conn.Query<SobraReportRow>(
                 @"
                     SELECT
@@ -139,8 +141,8 @@ namespace TeamOps.UI.Forms
                         s.PesoGramas,
                         s.Quantidade,
                         s.MachineId,
-                        COALESCE(m.NamePt, '') AS MachineNamePt,
-                        COALESCE(NULLIF(m.NameJp, ''), m.NamePt, '') AS MachineNameJp,
+                        CASE WHEN @aggregate THEN sector.NamePt || ' / ' ELSE '' END || COALESCE(m.NamePt, '') AS MachineNamePt,
+                        CASE WHEN @aggregate THEN COALESCE(NULLIF(sector.NameJp, ''), sector.NamePt) || ' / ' ELSE '' END || COALESCE(NULLIF(m.NameJp, ''), m.NamePt, '') AS MachineNameJp,
                         s.ShainId,
                         COALESCE(sa.NameRomanji, '') AS ShainNamePt,
                         COALESCE(NULLIF(sa.NameNihongo, ''), sa.NameRomanji, '') AS ShainNameJp,
@@ -152,12 +154,13 @@ namespace TeamOps.UI.Forms
                     LEFT JOIN Shifts sh ON sh.Id = s.TurnoId
                     LEFT JOIN Operators o ON o.CodigoFJ = s.OperadorId
                     LEFT JOIN Machines m ON m.Id = s.MachineId
+                    JOIN Sectors sector ON sector.Id = m.SectorId
                     LEFT JOIN Shain sa ON sa.Id = s.ShainId
                     WHERE date(s.Data) >= date(@start)
                       AND date(s.Data) <= date(@end)
                       AND (@shiftId <= 0 OR s.TurnoId = @shiftId)
                       AND (@machineId <= 0 OR s.MachineId = @machineId)
-                      AND COALESCE(m.SectorId, 0) = @sectorId
+                      AND m.SectorId IN @sectorIds
                       AND (@item = '' OR upper(trim(COALESCE(s.Item, ''))) = @item)
                       AND (
                             @search = ''
@@ -180,7 +183,8 @@ namespace TeamOps.UI.Forms
                     item = filter.Item.ToUpperInvariant(),
                     search = filter.Search.ToUpperInvariant(),
                     searchLike = $"%{filter.Search.ToUpperInvariant()}%",
-                    sectorId
+                    sectorIds,
+                    aggregate = sectorIds.Length > 1
                 }).ToList();
 
             PostJson(new
@@ -210,18 +214,12 @@ namespace TeamOps.UI.Forms
             };
         }
 
-        private void DemandView(int sectorId)
+        private int[] GetViewSectorIds()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
-            _authorization.Demand(
-                _currentUser.Id,
-                ModuleCodes.SobraDePeca,
-                PermissionActions.View,
-                sectorId);
+            return _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.SobraDePeca,
+                Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds.ToArray();
         }
-
-        private int ResolveSobraDePecaSectorId() =>
-            new SectorCapabilityService(_factory).ResolveRequired(SectorFeatureCodes.SobraDePeca);
 
         private static SobraReportFilter ReadFilter(JsonElement root)
         {

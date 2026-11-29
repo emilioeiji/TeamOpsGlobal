@@ -17,7 +17,7 @@ namespace TeamOps.Data.Security
         public int[] GetAuthorizedSectorIds(int userId, string actionCode = PermissionActions.View)
         {
             _authorization.Demand(userId, ModuleCodes.PaidLeave, actionCode);
-            return _authorization.GetContext(userId).AuthorizedSectorIds.ToArray();
+            return _authorization.GetModuleContext(userId, ModuleCodes.PaidLeave).AuthorizedSectorIds.ToArray();
         }
 
         public bool IsAllowed(int userId, string actionCode)

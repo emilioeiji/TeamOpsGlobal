@@ -118,7 +118,7 @@ namespace TeamOps.UI.Forms
         private void LoadInitial()
         {
             _authorization.Demand(_user.Id, ModuleCodes.FollowUp, PermissionActions.View);
-            var context = _authorization.GetContext(_user.Id);
+            var context = _authorization.GetModuleContext(_user.Id, ModuleCodes.FollowUp, Program.CurrentSession?.SelectedSectorId);
             var authorizedSectorIds = context.AuthorizedSectorIds;
 
             var shifts = _shiftRepo.GetAll()
@@ -220,10 +220,7 @@ namespace TeamOps.UI.Forms
                     {
                         date = DateTime.Today.ToString("yyyy-MM-dd"),
                         shiftId = _currentOperator.ShiftId,
-                        sectorId = Program.CurrentSession?.SelectedSectorId
-                            ?? (authorizedSectorIds.Contains(_currentOperator.SectorId)
-                                ? _currentOperator.SectorId
-                                : authorizedSectorIds.FirstOrDefault()),
+                        sectorId = Program.CurrentSession?.SelectedSectorId ?? 0,
                         executorCodigoFJ = _currentOperator.CodigoFJ,
                         executorNamePt = string.IsNullOrWhiteSpace(_currentOperator.NameRomanji)
                             ? _currentOperator.CodigoFJ

@@ -318,10 +318,13 @@ window.chrome?.webview?.addEventListener("message", event => {
             hideLoading();
             renderOperatorDetail(msg.data || {});
             break;
-        case "import_result":
+        case "import_result": {
             state.pinnedNotice = true;
-            showNotice(msg.data?.message || t("importingSuccess"), "success");
+            const warnings = msg.data?.errors || [];
+            const summary = msg.data?.message || t("importingSuccess");
+            showNotice([summary, ...warnings.slice(0, 3)].join(" | "), warnings.length ? "warning" : "success");
             break;
+        }
         case "error":
             state.isImportingProduction = false;
             hideLoading();

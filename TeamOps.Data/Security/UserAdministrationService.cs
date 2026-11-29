@@ -21,6 +21,12 @@ namespace TeamOps.Data.Security
             var actor = DemandAdministrator(actorUserId);
             using var conn = _factory.CreateOpenConnection();
             var nodeIds = GetScopedNodeIds(conn, actor.ReferenceNodeId);
+            if (actor.ScopeMode == "AssignedSectors")
+            {
+                var sectorNodes = conn.Query<int>("SELECT OrganizationNodeId FROM Sectors WHERE Id IN @ids;",
+                    new { ids = actor.AuthorizedSectorIds.ToArray() }).ToHashSet();
+                nodeIds = nodeIds.Where(id => id == actor.ReferenceNodeId || sectorNodes.Contains(id)).ToList();
+            }
             var profiles = conn.Query<AccessProfileOption>(@"
                 SELECT Id, Code, NamePt, NameJp, HierarchyRank, ScopeMode
                 FROM AccessProfiles
@@ -34,8 +40,8 @@ namespace TeamOps.Data.Security
             var sectors = nodeIds.Count == 0 ? [] : conn.Query<SectorAdministrationOption>(@"
                 SELECT Id, OrganizationNodeId, Code, NamePt, NameJp
                 FROM Sectors
-                WHERE IsActive = 1 AND OrganizationNodeId IN @nodeIds
-                ORDER BY NamePt COLLATE NOCASE, Id;", new { nodeIds }).ToList();
+                WHERE IsActive = 1 AND OrganizationNodeId IN @nodeIds AND Id IN @authorizedIds
+                ORDER BY NamePt COLLATE NOCASE, Id;", new { nodeIds, authorizedIds = actor.AuthorizedSectorIds.ToArray() }).ToList();
             var users = QueryManageableUsers(conn, actor, nodeIds);
             return new UserAdministrationPayload(users, profiles, nodes, sectors);
         }
@@ -48,14 +54,15 @@ namespace TeamOps.Data.Security
             using var conn = _factory.CreateOpenConnection();
             using var transaction = conn.BeginTransaction();
             var target = ValidateTargetConfiguration(conn, transaction, actor, request, null);
+            var adminAccess = ResolveAdministrativeChoice(conn, transaction, actor, request, target, null);
             var hash = BCrypt.Net.BCrypt.HashPassword(password, workFactor: 12);
             var userId = conn.ExecuteScalar<int>(@"
                 INSERT INTO Users
                     (Login, CodigoFJ, Name, PasswordHash, ProfileId, ReferenceNodeId,
-                     IsActive, PasswordChangedAt, SessionVersion)
+                     IsActive, PasswordChangedAt, SessionVersion, AdminAccessEnabled)
                 VALUES
                     (@Login, @CodigoFJ, @Name, @hash, @profileId, @ReferenceNodeId,
-                     @isActive, CURRENT_TIMESTAMP, 1);
+                     @isActive, CURRENT_TIMESTAMP, 1, @adminAccess);
                 SELECT last_insert_rowid();",
                 new
                 {
@@ -63,6 +70,7 @@ namespace TeamOps.Data.Security
                     CodigoFJ = NullIfWhiteSpace(request.CodigoFJ),
                     Name = request.Name.Trim(),
                     hash,
+                    adminAccess,
                     profileId = target.Id,
                     request.ReferenceNodeId,
                     isActive = request.IsActive ? 1 : 0
@@ -81,6 +89,7 @@ namespace TeamOps.Data.Security
             using var transaction = conn.BeginTransaction();
             DemandCanManage(conn, transaction, actor, targetUserId);
             var target = ValidateTargetConfiguration(conn, transaction, actor, request, targetUserId);
+            var adminAccess = ResolveAdministrativeChoice(conn, transaction, actor, request, target, targetUserId);
             var affected = conn.Execute(@"
                 UPDATE Users
                 SET CodigoFJ = @CodigoFJ,
@@ -88,11 +97,13 @@ namespace TeamOps.Data.Security
                     ProfileId = @profileId,
                     ReferenceNodeId = @ReferenceNodeId,
                     IsActive = @isActive,
+                    AdminAccessEnabled = @adminAccess,
                     SessionVersion = SessionVersion + 1
                 WHERE Id = @targetUserId AND Login = @Login COLLATE NOCASE;",
                 new
                 {
                     targetUserId,
+                    adminAccess,
                     Login = request.Login.Trim(),
                     CodigoFJ = NullIfWhiteSpace(request.CodigoFJ),
                     Name = request.Name.Trim(),
@@ -156,6 +167,9 @@ namespace TeamOps.Data.Security
                 SELECT u.Id, u.Login, COALESCE(u.CodigoFJ, '') AS CodigoFJ, COALESCE(u.Name, '') AS Name,
                        p.Code AS ProfileCode, p.NamePt AS ProfileNamePt, p.NameJp AS ProfileNameJp,
                        u.ReferenceNodeId, reference.Code AS ReferenceCode, u.IsActive,
+                       COALESCE(u.AdminAccessEnabled, EXISTS(SELECT 1 FROM ModulePermissions m
+                           WHERE m.ProfileId=p.Id AND m.ModuleCode IN ('organization','accesscontrol')
+                           AND m.ActionCode='administer' AND m.IsAllowed=1)) AS AdminAccessEnabled,
                        strftime('%Y-%m-%d %H:%M', u.CreatedAt) AS CreatedAt,
                        COALESCE(group_concat(assignment.SectorId), '') AS SectorIdsCsv
                 FROM Users u
@@ -165,7 +179,8 @@ namespace TeamOps.Data.Security
                 WHERE p.HierarchyRank < @actorRank AND u.ReferenceNodeId IN @nodeIds
                 GROUP BY u.Id
                 ORDER BY p.HierarchyRank DESC, COALESCE(NULLIF(u.Name, ''), u.Login) COLLATE NOCASE;",
-                new { actorRank = actor.HierarchyRank, nodeIds }).ToList();
+                new { actorRank = actor.HierarchyRank, nodeIds })
+                .Where(target => TargetSectorsWithinActor(conn, null, actor, target.Id)).ToList();
 
         private static AccessProfileOption ValidateTargetConfiguration(
             System.Data.IDbConnection conn, System.Data.IDbTransaction transaction,
@@ -191,6 +206,7 @@ namespace TeamOps.Data.Security
             var allowedSectors = conn.Query<int>(@"
                 SELECT Id FROM Sectors WHERE IsActive = 1 AND OrganizationNodeId IN @scopedNodes;",
                 new { scopedNodes }, transaction).ToHashSet();
+            allowedSectors.IntersectWith(actor.AuthorizedSectorIds);
             if (request.SectorIds.Any(id => !allowedSectors.Contains(id)))
                 throw new UnauthorizedAccessException("Setor fora do seu escopo administrativo.");
             var codigoFJ = NullIfWhiteSpace(request.CodigoFJ);
@@ -219,8 +235,39 @@ namespace TeamOps.Data.Security
                 FROM Users u JOIN AccessProfiles p ON p.Id = u.ProfileId
                 WHERE u.Id = @targetUserId;", new { targetUserId }, transaction);
             if (target == default || target.HierarchyRank >= actor.HierarchyRank
-                || !GetScopedNodeIds(conn, actor.ReferenceNodeId, transaction).Contains(target.ReferenceNodeId))
+                || !GetScopedNodeIds(conn, actor.ReferenceNodeId, transaction).Contains(target.ReferenceNodeId)
+                || !TargetSectorsWithinActor(conn, transaction, actor, targetUserId))
                 throw new UnauthorizedAccessException("Usuario fora do seu escopo administrativo.");
+        }
+
+        private static bool TargetSectorsWithinActor(System.Data.IDbConnection conn, System.Data.IDbTransaction? transaction,
+            UserAccessContext actor, int targetUserId)
+        {
+            var ids = conn.Query<int>(@"
+                WITH RECURSIVE tree(Id) AS (
+                    SELECT ReferenceNodeId FROM Users WHERE Id=@targetUserId
+                    UNION ALL SELECT n.Id FROM OrganizationNodes n JOIN tree ON n.ParentId=tree.Id WHERE n.IsActive=1
+                )
+                SELECT s.Id FROM Sectors s JOIN tree ON tree.Id=s.OrganizationNodeId
+                WHERE s.IsActive=1 AND (SELECT p.ScopeMode FROM Users u JOIN AccessProfiles p ON p.Id=u.ProfileId WHERE u.Id=@targetUserId)='OrganizationTree'
+                UNION SELECT a.SectorId FROM UserSectorAssignments a JOIN Users u ON u.Id=a.UserId
+                JOIN AccessProfiles p ON p.Id=u.ProfileId
+                WHERE a.UserId=@targetUserId AND p.ScopeMode='AssignedSectors';",
+                new { targetUserId }, transaction).ToArray();
+            return ids.All(actor.AuthorizedSectorIds.Contains);
+        }
+
+        private static bool? ResolveAdministrativeChoice(System.Data.IDbConnection conn, System.Data.IDbTransaction transaction,
+            UserAccessContext actor, UserAdministrationSaveRequest request, AccessProfileOption target, int? targetUserId)
+        {
+            var previous = targetUserId.HasValue ? conn.ExecuteScalar<bool?>(
+                "SELECT AdminAccessEnabled FROM Users WHERE Id=@targetUserId;", new { targetUserId }, transaction) : null;
+            var choice = request.AdminAccessEnabled ?? previous;
+            if (request.AdminAccessEnabled.HasValue && request.AdminAccessEnabled != previous && actor.HierarchyRank != 6)
+                throw new UnauthorizedAccessException("Somente Diretor pode conceder ou revogar acesso administrativo individual.");
+            if (choice == true && target.HierarchyRank < 3)
+                throw new InvalidOperationException("Acesso administrativo individual exige GL ou superior. Desative a opcao antes de reduzir o perfil.");
+            return choice;
         }
 
         private static void ReplaceSectorAssignments(System.Data.IDbConnection conn, System.Data.IDbTransaction transaction,
@@ -250,7 +297,7 @@ namespace TeamOps.Data.Security
 
         private static string? NullIfWhiteSpace(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         private static string Describe(UserAdministrationSaveRequest request) =>
-            $"Profile={request.ProfileCode};Reference={request.ReferenceNodeId};Sectors={string.Join(',', request.SectorIds.Distinct())};Active={request.IsActive}";
+            $"Profile={request.ProfileCode};Reference={request.ReferenceNodeId};Sectors={string.Join(',', request.SectorIds.Distinct())};Active={request.IsActive};AdminAccess={request.AdminAccessEnabled?.ToString() ?? "inherited"}";
 
         private sealed class ManagedUserReference
         {
@@ -260,7 +307,7 @@ namespace TeamOps.Data.Security
     }
 
     public sealed record UserAdministrationSaveRequest(string Login, string? CodigoFJ, string Name,
-        string ProfileCode, int ReferenceNodeId, IReadOnlyCollection<int> SectorIds, bool IsActive);
+        string ProfileCode, int ReferenceNodeId, IReadOnlyCollection<int> SectorIds, bool IsActive, bool? AdminAccessEnabled = null);
     public sealed record UserAdministrationPayload(IReadOnlyList<UserAdministrationRow> Users,
         IReadOnlyList<AccessProfileOption> Profiles, IReadOnlyList<OrganizationNodeOption> OrganizationNodes,
         IReadOnlyList<SectorAdministrationOption> Sectors);
@@ -276,6 +323,7 @@ namespace TeamOps.Data.Security
         public int ReferenceNodeId { get; set; }
         public string ReferenceCode { get; set; } = string.Empty;
         public bool IsActive { get; set; }
+        public bool AdminAccessEnabled { get; set; }
         public string CreatedAt { get; set; } = string.Empty;
         public string SectorIdsCsv { get; set; } = string.Empty;
         public int[] SectorIds => SectorIdsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();

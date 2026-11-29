@@ -14,6 +14,7 @@
         </div>
 
         <div class="header-meta">
+            <button id="btnLogoff" class="logoff-button" type="button" data-action="logoff"><span id="txtLogoff">Sair</span></button>
             <button id="btnLocaleToggle" class="locale-toggle locale-pt" type="button" aria-label="Alternar idioma">
                 <span class="locale-track">
                     <span class="locale-thumb"></span>
@@ -69,7 +70,7 @@
                     <strong id="lblAccessLevel">-</strong>
                 </div>
 
-                <div class="stat-card stat-card-highlight">
+                <div class="stat-card stat-card-highlight hidden">
                     <span id="txtStatTasks" class="stat-label">Tasks em Aberto</span>
                     <strong id="lblOpenTasks">-</strong>
                 </div>
@@ -86,8 +87,9 @@
             </div>
         </section>
 
+        <p id="dashboardError" class="hidden" role="status"></p>
         <section class="dashboard-grid">
-            <article class="module-card" data-group>
+            <article class="module-card hidden" data-group>
                 <div class="module-head">
                     <h3 id="txtGroupOpsTitle">Operacao</h3>
                     <p id="txtGroupOpsSubtitle">Cadastros, acompanhamento e consulta de registros.</p>
@@ -188,7 +190,7 @@
                 </div>
             </article>
 
-            <article class="module-card" data-group>
+            <article class="module-card hidden" data-group>
                 <div class="module-head">
                     <h3 id="txtGroupDocsTitle">Hikitsugui e Documentos</h3>
                     <p id="txtGroupDocsSubtitle">Fluxos de comunicacao e documentos de processo.</p>
@@ -247,7 +249,7 @@
                 </div>
             </article>
 
-            <article class="module-card" data-group>
+            <article class="module-card hidden" data-group>
                 <div class="module-head">
                     <h3 id="txtGroupPresenceTitle">Presenca</h3>
                     <p id="txtGroupPresenceSubtitle">Acesso rapido aos paineis por setor.</p>
@@ -282,7 +284,7 @@
                 </div>
             </article>
 
-            <article class="module-card" data-group>
+            <article class="module-card hidden" data-group>
                 <div class="module-head">
                     <h3 id="txtGroupAdminTitle">Administracao</h3>
                     <p id="txtGroupAdminSubtitle">Configuracoes e controle de acesso.</p>

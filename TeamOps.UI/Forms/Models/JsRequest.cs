@@ -97,6 +97,7 @@
         public List<string> profileCodes { get; set; } = new();
         public string operatorType { get; set; } = "Regular";
         public bool isActive { get; set; } = true;
+        public bool? adminAccessEnabled { get; set; }
         public List<ModulePermissionDto> permissions { get; set; } = new();
 
         // ============================

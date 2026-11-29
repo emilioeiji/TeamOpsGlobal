@@ -13,7 +13,9 @@ const I18N = {
         heading: kind => `Novo ${kind}`,
         subtitle: "Preencha os dados principais para gerar o arquivo Excel pelo template configurado.",
         author: "Autor",
-        sector: "Setor",
+        sector: "Setor responsável",
+        operatorSectors: "Incluir operadores dos setores",
+        operatorSectorsRequired: "Selecione pelo menos um setor para a lista de operadores.",
         category: "Categoria",
         priority: "Prioridade",
         docTitle: "Titulo",
@@ -30,7 +32,9 @@ const I18N = {
         heading: kind => `${kind} \u65b0\u898f\u4f5c\u6210`,
         subtitle: "\u8a2d\u5b9a\u6e08\u307f\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u304b\u3089 Excel \u30d5\u30a1\u30a4\u30eb\u3092\u4f5c\u6210\u3057\u307e\u3059\u3002",
         author: "\u4f5c\u6210\u8005",
-        sector: "\u30bb\u30af\u30bf\u30fc",
+        sector: "担当セクター",
+        operatorSectors: "作業者一覧に含めるセクター",
+        operatorSectorsRequired: "作業者一覧に含めるセクターを一つ以上選択してください。",
         category: "\u30ab\u30c6\u30b4\u30ea",
         priority: "\u512a\u5148\u5ea6",
         docTitle: "\u30bf\u30a4\u30c8\u30eb",
@@ -75,6 +79,10 @@ window.chrome?.webview?.addEventListener("message", event => {
 });
 
 function bindEvents() {
+    document.getElementById("sectorId").addEventListener("change", selectInitialOperatorSector);
+    document.getElementById("operatorSectors").addEventListener("change", () => {
+        state.operatorSelectionEdited = true;
+    });
     document.getElementById("docTitle").addEventListener("input", updateFileName);
     document.getElementById("btnClear").addEventListener("click", clearForm);
     document.getElementById("btnSave").addEventListener("click", saveDocument);
@@ -95,6 +103,7 @@ function hydrate(data) {
     setText("txtSubtitle", t("subtitle"));
     setText("txtAuthorLabel", t("author"));
     setText("txtSector", t("sector"));
+    setText("txtOperatorSectors", t("operatorSectors"));
     setText("txtCategory", t("category"));
     setText("txtPriority", t("priority"));
     setText("txtDocTitle", t("docTitle"));
@@ -106,9 +115,29 @@ function hydrate(data) {
     setText("lblDate", data.emissionDate || "-");
 
     fillSelect("sectorId", state.sectors);
+    state.defaultSectorId = data.defaultSectorId;
+    const nameKey = state.locale === "ja-JP" ? "nameJp" : "namePt";
+    const operatorSectors = document.getElementById("operatorSectors");
+    operatorSectors.replaceChildren(...state.sectors.map(item => {
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = String(item.id);
+        label.append(checkbox, item[nameKey] || item.namePt || item.nameJp || "");
+        return label;
+    }));
+    clearForm();
     fillSelect("categoryId", state.categories);
     fillSelect("priorityId", state.priorities);
     updateFileName();
+}
+
+function selectInitialOperatorSector() {
+    if (state.operatorSelectionEdited) return;
+    const sectorId = document.getElementById("sectorId").value;
+    document.querySelectorAll("#operatorSectors input").forEach(checkbox => {
+        checkbox.checked = checkbox.value === sectorId;
+    });
 }
 
 function fillSelect(id, items) {
@@ -130,6 +159,7 @@ function saveDocument() {
     const payload = {
         action: "save",
         sectorId: Number(document.getElementById("sectorId").value || 0),
+        operatorSectorIds: Array.from(document.querySelectorAll("#operatorSectors input:checked"), checkbox => Number(checkbox.value)),
         categoryId: Number(document.getElementById("categoryId").value || 0),
         priorityId: Number(document.getElementById("priorityId").value || 0),
         title: document.getElementById("docTitle").value.trim(),
@@ -140,13 +170,21 @@ function saveDocument() {
         showNotice(t("required"), "warning");
         return;
     }
+    if (!payload.operatorSectorIds.length) {
+        showNotice(t("operatorSectorsRequired"), "warning");
+        return;
+    }
 
     showLoading();
     window.setTimeout(() => post(payload), 40);
 }
 
 function clearForm() {
-    document.getElementById("sectorId").value = "";
+    const responsible = document.getElementById("sectorId");
+    responsible.value = state.defaultSectorId ? String(state.defaultSectorId) : "";
+    if (responsible.selectedIndex < 0) responsible.value = "";
+    state.operatorSelectionEdited = false;
+    selectInitialOperatorSector();
     document.getElementById("categoryId").value = "";
     document.getElementById("priorityId").value = "";
     document.getElementById("docTitle").value = "";

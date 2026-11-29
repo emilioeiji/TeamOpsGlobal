@@ -5,6 +5,7 @@ namespace TeamOps.Core.Entities
     public sealed class ProductionImportResult
     {
         public int FilesRead { get; set; }
+        public int UnchangedEventFiles { get; set; }
         public int LinesRead { get; set; }
         public int Imported { get; set; }
         public int Ignored { get; set; }

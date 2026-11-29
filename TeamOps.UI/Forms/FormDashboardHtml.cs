@@ -30,6 +30,7 @@ namespace TeamOps.UI.Forms
         private readonly SessionValidationService _sessionValidation;
         private readonly System.Windows.Forms.Timer _sessionValidationTimer;
         private bool _sessionEnding;
+        public bool ReturnToLogin { get; private set; }
 
         public FormDashboardHtml(User user)
         {
@@ -88,9 +89,8 @@ namespace TeamOps.UI.Forms
                 CoreWebView2HostResourceAccessKind.Allow
             );
 
-            core.Navigate("https://app/index.html");
-
             core.NavigationCompleted += (s, e) => SendDashboard();
+            core.Navigate("https://app/index.html");
         }
 
         private void WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -98,38 +98,53 @@ namespace TeamOps.UI.Forms
             if (!EnsureCurrentSession())
                 return;
 
-            using var json = JsonDocument.Parse(e.WebMessageAsJson);
+            JsonDocument json;
+            try { json = JsonDocument.Parse(e.WebMessageAsJson); }
+            catch (JsonException) { return; }
+            using var messageDocument = json;
             var root = json.RootElement;
 
             var action = ReadAction(root);
             var locale = ReadString(root, "locale");
-
-            if (!_hasOperationalIdentity
-                && action.StartsWith("open:", StringComparison.OrdinalIgnoreCase)
-                && !CanOpenWithoutOperationalIdentity(action))
+            RefreshSectorSession();
+            int? dialogSectorId = null;
+            if (action.StartsWith("open:", StringComparison.Ordinal))
             {
-                MessageBox.Show(
-                    "Cadastre e associe um codigo FJ antes de acessar modulos operacionais.",
-                    "Identidade operacional necessaria",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
+                var resource = DashboardResourceCatalog.All.FirstOrDefault(item => item.Route == action);
+                if (resource == null || !CanUseResource(resource))
+                {
+                    ShowAccessDeniedAsync();
+                    SendDashboard();
+                    return;
+                }
+                if (Program.CurrentSession?.SelectedSectorId == null
+                    && action is "open:sobradepeca" or "open:haidai")
+                {
+                    dialogSectorId = SelectResourceSector(resource.Module, resource.Action);
+                    if (!dialogSectorId.HasValue) return;
+                }
             }
 
             Console.WriteLine($"[Dashboard HTML] Mensagem recebida: {action}");
 
             switch (action)
             {
+                case "logoff":
+                    LogOff();
+                    break;
                 case "select_sector":
                     try
                     {
-                        var requestedSectorId = ReadInt(root, "sectorId");
-                        Program.CurrentSession?.SelectSector(requestedSectorId <= 0 ? null : requestedSectorId);
-                        SendDashboard();
+                        if (ReadString(root, "scope") == "all")
+                            Program.CurrentSession?.SelectSector(null);
+                        else
+                            Program.CurrentSession?.SelectSector(ReadInt(root, "sectorId"));
+                        SendDashboard(ReadInt(root, "requestId"));
                     }
-                    catch (UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
                     {
                         ShowAccessDeniedAsync();
+                        SendDashboard(ReadInt(root, "requestId"));
                     }
                     break;
 
@@ -185,7 +200,7 @@ namespace TeamOps.UI.Forms
                             _factory,
                             _user,
                             _currentOperator
-                        ));
+                        ), dialogSectorId);
                     break;
 
                 case "open:followup":
@@ -262,7 +277,7 @@ namespace TeamOps.UI.Forms
                             _factory,
                             _user,
                             _currentOperator
-                        ));
+                        ), dialogSectorId);
                     break;
 
                 case "open:pr":
@@ -307,11 +322,41 @@ namespace TeamOps.UI.Forms
             }
         }
 
-        private void SendDashboard()
+        private void SendDashboard(int requestId = 0)
         {
+            if (!EnsureCurrentSession()) return;
+            RefreshSectorSession();
+            var resources = new DashboardAccessService(_factory)
+                .DescribeResources(_user.Id, Program.CurrentSession?.SelectedSectorId, _hasOperationalIdentity)
+                .Select(item => new
+            {
+                buttonId = item.ButtonId, key = item.Key, route = item.Route,
+                available = item.Available, common = item.Common, sectors = item.Sectors
+            }).ToArray();
+            var errors = new List<string>();
+            T? Load<T>(string module, Func<T> query)
+            {
+                try { return query(); }
+                catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException)
+                {
+                    System.Diagnostics.Trace.TraceError($"Dashboard {module}: {ex}");
+                    errors.Add(module);
+                    return default;
+                }
+            }
+            var tasks = !_hasOperationalIdentity || !CanOpen(ModuleCodes.Tasks) ? null : Load<object>(ModuleCodes.Tasks, () => new
+            {
+                count = GetOpenTasksForCurrentShift(), items = GetPendingTaskItems()
+            });
+            var master = !_hasOperationalIdentity || !CanOpen(ModuleCodes.MasterCard) ? null : Load<object>(ModuleCodes.MasterCard, () => new
+            {
+                inProgress = GetMasterCardCountByStatus("in_progress"),
+                follow = GetMasterCardCountByStatus("follow"), items = GetPendingMasterCardItems()
+            });
             PostJson(new
             {
                 type = "init",
+                requestId,
                 user = _user.Name,
                 locale = Program.CurrentLocale,
                 operatorNamePt = _currentOperator.NameRomanji,
@@ -324,15 +369,10 @@ namespace TeamOps.UI.Forms
                     ? _currentShift.NamePt
                     : _currentShift.NameJp,
                 dateIso = DateTime.Now.ToString("O"),
-                openTasksForShift = GetOpenTasksForCurrentShift(),
-                masterCardsInProgress = GetMasterCardCountByStatus("in_progress"),
-                masterCardsFollow = GetMasterCardCountByStatus("follow"),
-                pending = new
-                {
-                    tasks = GetPendingTaskItems(),
-                    masterCards = GetPendingMasterCardItems()
-                },
-                permissions = GetDashboardPermissions(),
+                taskSummary = tasks,
+                masterSummary = master,
+                errors = errors.Distinct().ToArray(),
+                resources,
                 profileCode = Program.CurrentSession?.Access.ProfileCode ?? string.Empty,
                 selectedSectorId = Program.CurrentSession?.SelectedSectorId,
                 canUseAggregateScope = Program.CurrentSession?.CanUseAggregateScope ?? false,
@@ -360,7 +400,7 @@ namespace TeamOps.UI.Forms
             if (!CanOpen(ModuleCodes.Tasks))
                 return 0;
 
-            var sectorIds = GetDashboardSectorIds();
+            var sectorIds = GetDashboardSectorIds(ModuleCodes.Tasks);
             if (sectorIds.Length == 0)
                 return 0;
 
@@ -374,7 +414,7 @@ namespace TeamOps.UI.Forms
             ) > 0;
 
             if (!tasksTableExists)
-                return 0;
+                throw new InvalidOperationException("Tasks schema unavailable.");
 
             return conn.ExecuteScalar<int>(
                 @"SELECT COUNT(1)
@@ -395,7 +435,7 @@ namespace TeamOps.UI.Forms
             if (!CanOpen(ModuleCodes.Tasks))
                 return Array.Empty<object>();
 
-            var sectorIds = GetDashboardSectorIds();
+            var sectorIds = GetDashboardSectorIds(ModuleCodes.Tasks);
             if (sectorIds.Length == 0)
                 return Array.Empty<object>();
 
@@ -409,17 +449,18 @@ namespace TeamOps.UI.Forms
             ) > 0;
 
             if (!tasksTableExists)
-                return Array.Empty<object>();
+                throw new InvalidOperationException("Tasks schema unavailable.");
 
             return conn.Query<DashboardTaskPendingRow>(
                 @"SELECT
-                      t.Id,
+                      t.Id, t.SectorId, sector.NamePt AS SectorNamePt, sector.NameJp AS SectorNameJp,
                       COALESCE(t.Description, '') AS Description,
                       substr(t.DueDate, 1, 10) AS DueDate,
                       COALESCE(t.Status, '') AS Status,
                       COALESCE(op.NameRomanji, t.AssigneeCodigoFJ, '') AS AssigneeNamePt,
                       COALESCE(NULLIF(op.NameNihongo, ''), op.NameRomanji, t.AssigneeCodigoFJ, '') AS AssigneeNameJp
                   FROM Tasks t
+                  JOIN Sectors sector ON sector.Id = t.SectorId
                   LEFT JOIN Operators op ON op.CodigoFJ = t.AssigneeCodigoFJ
                   WHERE t.ShiftId = @ShiftId
                     AND t.SectorId IN @SectorIds
@@ -434,6 +475,7 @@ namespace TeamOps.UI.Forms
                 .Select(item => new
                 {
                     id = item.Id,
+                    sectorId = item.SectorId, sectorNamePt = item.SectorNamePt, sectorNameJp = item.SectorNameJp,
                     description = item.Description,
                     dueDate = item.DueDate,
                     status = item.Status,
@@ -449,7 +491,7 @@ namespace TeamOps.UI.Forms
             if (!CanOpen(ModuleCodes.MasterCard))
                 return Array.Empty<object>();
 
-            var sectorIds = GetDashboardSectorIds();
+            var sectorIds = GetDashboardSectorIds(ModuleCodes.MasterCard);
             if (sectorIds.Length == 0)
                 return Array.Empty<object>();
 
@@ -457,7 +499,7 @@ namespace TeamOps.UI.Forms
 
             return conn.Query<DashboardMasterCardPendingRow>(
                 @"SELECT
-                      m.Id,
+                      m.Id, m.SectorId, sector.NamePt AS SectorNamePt, sector.NameJp AS SectorNameJp,
                       COALESCE(op.NameRomanji, m.OperatorCodigoFJ, '') AS OperatorNamePt,
                       COALESCE(NULLIF(op.NameNihongo, ''), op.NameRomanji, m.OperatorCodigoFJ, '') AS OperatorNameJp,
                       COALESCE(eq.NamePt, eq.NameJp, '') AS EquipmentNamePt,
@@ -465,6 +507,7 @@ namespace TeamOps.UI.Forms
                       COALESCE(m.Status, '') AS Status,
                       COALESCE(substr(m.FollowDate, 1, 10), '') AS FollowDate
                   FROM MasterCards m
+                  JOIN Sectors sector ON sector.Id = m.SectorId
                   LEFT JOIN Operators op ON op.CodigoFJ = m.OperatorCodigoFJ
                   LEFT JOIN Equipments eq ON eq.Id = m.EquipmentId
                   WHERE m.Status IN ('in_progress', 'follow')
@@ -478,6 +521,7 @@ namespace TeamOps.UI.Forms
                 .Select(item => new
                 {
                     id = item.Id,
+                    sectorId = item.SectorId, sectorNamePt = item.SectorNamePt, sectorNameJp = item.SectorNameJp,
                     operatorNamePt = item.OperatorNamePt,
                     operatorNameJp = item.OperatorNameJp,
                     equipmentNamePt = item.EquipmentNamePt,
@@ -494,7 +538,7 @@ namespace TeamOps.UI.Forms
             if (!CanOpen(ModuleCodes.MasterCard))
                 return 0;
 
-            var sectorIds = GetDashboardSectorIds();
+            var sectorIds = GetDashboardSectorIds(ModuleCodes.MasterCard);
             if (sectorIds.Length == 0)
                 return 0;
 
@@ -507,52 +551,46 @@ namespace TeamOps.UI.Forms
                 new { Status = status, SectorIds = sectorIds });
         }
 
-        private int[] GetDashboardSectorIds()
-        {
-            var authorized = _authorization.GetContext(_user.Id).AuthorizedSectorIds;
-            var selected = Program.CurrentSession?.SelectedSectorId;
-            if (selected.HasValue && authorized.Contains(selected.Value))
-                return [selected.Value];
-
-            return authorized.ToArray();
-        }
+        private int[] GetDashboardSectorIds(string moduleCode) =>
+            _authorization.GetModuleContext(_user.Id, moduleCode, Program.CurrentSession?.SelectedSectorId)
+                .AuthorizedSectorIds.ToArray();
 
         private bool CanOpen(string moduleCode, string actionCode = PermissionActions.View)
         {
-            return _authorization.IsAllowed(_user.Id, moduleCode, actionCode);
+            return new DashboardAccessService(_factory).CanOpen(
+                _user.Id, moduleCode, actionCode, Program.CurrentSession?.SelectedSectorId);
         }
 
-        private object GetDashboardPermissions()
+        private bool CanUseResource(DashboardResource resource) =>
+            (!resource.RequiresOperationalIdentity || _hasOperationalIdentity)
+            && CanOpen(resource.Module, resource.Action);
+
+        private void RefreshSectorSession()
         {
-            return new
-            {
-                operators = CanOpen(ModuleCodes.Operators),
-                reports = CanOpen(ModuleCodes.Reports),
-                presence = CanOpen(ModuleCodes.Presence),
-                haidai = CanOpen(ModuleCodes.Haidai),
-                followup = CanOpen(ModuleCodes.FollowUp),
-                tasks = CanOpen(ModuleCodes.Tasks),
-                mastercard = CanOpen(ModuleCodes.MasterCard),
-                production = CanOpen(ModuleCodes.Production),
-                hikitsuguiCreate = CanOpen(ModuleCodes.Hikitsugui, PermissionActions.Create),
-                hikitsuguiRead = CanOpen(ModuleCodes.Hikitsugui),
-                sobraDePeca = CanOpen(ModuleCodes.SobraDePeca),
-                prcl = CanOpen(ModuleCodes.PrCl, PermissionActions.Create),
-                paidleave = CanOpen(ModuleCodes.PaidLeave),
-                organizationAdmin = CanOpen(ModuleCodes.Organization, PermissionActions.Administer),
-                accessControl = CanOpen(ModuleCodes.AccessControl, PermissionActions.Administer)
-            };
+            var access = _authorization.GetContext(_user.Id);
+            Program.CurrentSession = new UserSession(access, _authorization.GetAuthorizedSectors(access),
+                Program.CurrentSession?.SelectedSectorId);
         }
 
-        private bool CanOpenWithoutOperationalIdentity(string action)
+        private int? SelectResourceSector(string module, string action)
         {
-            if (action is "open:admin" or "open:accesscontrol")
-                return true;
-
-            return action == "open:operadores"
-                && _authorization.IsAllowed(_user.Id, ModuleCodes.Operators, PermissionActions.View);
+            var applicable = _authorization.GetModuleContext(_user.Id, module, null, action).AuthorizedSectorIds;
+            var sectors = Program.CurrentSession!.Sectors.Where(item => applicable.Contains(item.Id)).ToList();
+            if (sectors.Count == 0) return null;
+            if (sectors.Count == 1) return sectors[0].Id;
+            using var dialog = new Form { Text = Program.CurrentLocale == "ja-JP" ? "セクターを選択" : "Selecione o setor",
+                Width = 420, Height = 160, StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false };
+            var choices = new ComboBox { Left = 16, Top = 16, Width = 365, DropDownStyle = ComboBoxStyle.DropDownList };
+            choices.Items.AddRange(sectors.Select(item => (object)(Program.CurrentLocale == "ja-JP" ? item.NameJp : item.NamePt)).ToArray());
+            var accept = new Button { Text = "OK", Left = 280, Top = 58, Width = 100, DialogResult = DialogResult.OK, Enabled = false };
+            choices.SelectedIndexChanged += (_, _) => accept.Enabled = choices.SelectedIndex >= 0;
+            dialog.Controls.AddRange([choices, accept]);
+            dialog.AcceptButton = accept;
+            return dialog.ShowDialog(this) == DialogResult.OK && choices.SelectedIndex >= 0
+                ? sectors[choices.SelectedIndex].Id
+                : null;
         }
-
         private void ShowAccessDenied()
         {
             MessageBox.Show(
@@ -576,11 +614,13 @@ namespace TeamOps.UI.Forms
             try
             {
                 _sessionValidation.DemandCurrent(_user);
+                _authorization.GetContext(_user.Id);
                 return true;
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
                 _sessionEnding = true;
+                ReturnToLogin = true;
                 _sessionValidationTimer.Stop();
                 Program.CurrentSession = null;
                 Program.CurrentUser = null;
@@ -598,13 +638,51 @@ namespace TeamOps.UI.Forms
             }
         }
 
-        private void OpenDialog(Func<Form> factory)
+        private void OpenDialog(Func<Form> factory, int? dialogSectorId = null)
         {
             BeginInvoke(new Action(() =>
             {
-                using var form = factory();
-                form.ShowDialog(this);
+                if (_sessionEnding || !EnsureCurrentSession()) return;
+                var dashboardSession = Program.CurrentSession;
+                try
+                {
+                    if (dialogSectorId.HasValue && dashboardSession != null)
+                        Program.CurrentSession = new UserSession(dashboardSession.Access, dashboardSession.Sectors, dialogSectorId);
+                    using var form = factory();
+                    form.ShowDialog(this);
+                }
+                finally
+                {
+                    if (dialogSectorId.HasValue && !_sessionEnding)
+                        Program.CurrentSession = dashboardSession;
+                }
+                SendDashboard();
             }));
+        }
+
+        private void LogOff()
+        {
+            if (_sessionEnding) return;
+            _sessionEnding = true;
+            ReturnToLogin = true;
+            _sessionValidationTimer.Stop();
+            Program.ClearSession();
+            try
+            {
+                using var connection = _factory.CreateOpenConnection();
+                connection.Execute(@"INSERT INTO SecurityAudit (ActorUserId, EventType, TargetType, TargetId, Details)
+                    VALUES (@id, 'UserLoggedOff', 'User', @targetId, 'Interactive logoff');",
+                    new { id = _user.Id, targetId = _user.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+            }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or InvalidOperationException)
+            {
+                System.Diagnostics.Trace.TraceError($"Logoff audit unavailable: {ex.Message}");
+            }
+            finally
+            {
+                foreach (Form owned in OwnedForms.ToArray()) owned.Close();
+                Close();
+            }
         }
 
         private void PostJson(object payload)
@@ -640,6 +718,7 @@ namespace TeamOps.UI.Forms
         {
             return root.ValueKind == JsonValueKind.Object &&
                    root.TryGetProperty(name, out var prop)
+                && prop.ValueKind == JsonValueKind.String
                 ? prop.GetString() ?? ""
                 : "";
         }
@@ -648,6 +727,7 @@ namespace TeamOps.UI.Forms
         {
             return root.ValueKind == JsonValueKind.Object
                    && root.TryGetProperty(name, out var prop)
+                   && prop.ValueKind == JsonValueKind.Number
                    && prop.TryGetInt32(out var value)
                 ? value
                 : 0;
@@ -656,6 +736,9 @@ namespace TeamOps.UI.Forms
         private sealed class DashboardTaskPendingRow
         {
             public int Id { get; set; }
+            public int SectorId { get; set; }
+            public string SectorNamePt { get; set; } = string.Empty;
+            public string SectorNameJp { get; set; } = string.Empty;
             public string Description { get; set; } = string.Empty;
             public string DueDate { get; set; } = string.Empty;
             public string Status { get; set; } = string.Empty;
@@ -666,6 +749,9 @@ namespace TeamOps.UI.Forms
         private sealed class DashboardMasterCardPendingRow
         {
             public int Id { get; set; }
+            public int SectorId { get; set; }
+            public string SectorNamePt { get; set; } = string.Empty;
+            public string SectorNameJp { get; set; } = string.Empty;
             public string OperatorNamePt { get; set; } = string.Empty;
             public string OperatorNameJp { get; set; } = string.Empty;
             public string EquipmentNamePt { get; set; } = string.Empty;

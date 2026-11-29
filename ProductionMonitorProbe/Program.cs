@@ -161,7 +161,7 @@ void RunImport()
     }
 
     Console.WriteLine("=== IMPORT RESULT ===");
-    Console.WriteLine($"FilesRead={result.FilesRead}");
+    Console.WriteLine($"FilesRead={result.FilesRead} UnchangedEventFiles={result.UnchangedEventFiles}");
     Console.WriteLine($"LinesRead={result.LinesRead}");
     Console.WriteLine($"Imported={result.Imported}");
     Console.WriteLine($"Ignored={result.Ignored}");
@@ -207,7 +207,7 @@ void RunMachineLocationGuard()
 
     Console.WriteLine();
     Console.WriteLine("=== IMPORT RESULT ===");
-    Console.WriteLine($"FilesRead={result.FilesRead}");
+    Console.WriteLine($"FilesRead={result.FilesRead} UnchangedEventFiles={result.UnchangedEventFiles}");
     Console.WriteLine($"LinesRead={result.LinesRead}");
     Console.WriteLine($"Imported={result.Imported}");
     Console.WriteLine($"Ignored={result.Ignored}");
@@ -799,7 +799,7 @@ void RunImportProfile(string[] profileArgs)
     Console.WriteLine($"ReimportDate={(options.Date.HasValue ? options.Date.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "(none)")}");
     Console.WriteLine($"ReimportSector={options.SectorLabel}");
     Console.WriteLine($"ReimportMode={(options.Reimport ? "enabled" : "disabled")}");
-    Console.WriteLine($"FilesRead={result.FilesRead}");
+    Console.WriteLine($"FilesRead={result.FilesRead} UnchangedEventFiles={result.UnchangedEventFiles}");
     Console.WriteLine($"LinesRead={result.LinesRead}");
     Console.WriteLine($"Imported={result.Imported}");
     Console.WriteLine($"Ignored={result.Ignored}");

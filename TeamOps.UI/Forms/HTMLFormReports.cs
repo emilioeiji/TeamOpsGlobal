@@ -235,7 +235,8 @@ namespace TeamOps.UI.Forms
 
         private List<string> GetAllowedActions()
         {
-            var actions = new List<string> { "open:operators" };
+            var actions = new List<string>();
+            AddIfAllowed(actions, "open:operators", ModuleCodes.Operators);
             AddIfAllowed(actions, "open:hikitsugui", ModuleCodes.Hikitsugui);
             AddIfAllowed(actions, "open:follow_report", ModuleCodes.FollowUp);
             AddIfAllowed(actions, "open:follow_chart", ModuleCodes.FollowUp);
@@ -251,7 +252,7 @@ namespace TeamOps.UI.Forms
 
         private void AddIfAllowed(List<string> actions, string action, string moduleCode)
         {
-            if (_authorization.IsAllowed(_currentUser.Id, moduleCode, PermissionActions.View))
+            if (new DashboardAccessService(_factory).CanOpen(_currentUser.Id, moduleCode, PermissionActions.View, Program.CurrentSession?.SelectedSectorId))
                 actions.Add(action);
         }
 

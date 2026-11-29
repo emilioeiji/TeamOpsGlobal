@@ -18,7 +18,8 @@ namespace TeamOps.UI.Forms
     {
         private readonly SqliteConnectionFactory _factory;
         private readonly Operator _currentOperator;
-        private readonly OperatorManagerReportService _service;
+        private readonly AuthorizationService _authorization;
+        private readonly int _userId;
         private readonly Microsoft.Web.WebView2.WinForms.WebView2 _webView;
         private readonly string _initialCodigoFJ;
         private readonly int _initialPeriodDays;
@@ -32,11 +33,8 @@ namespace TeamOps.UI.Forms
         {
             _factory = factory;
             _currentOperator = currentOperator;
-            var authorization = new AuthorizationService(factory);
-            authorization.Demand(currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
-            _service = new OperatorManagerReportService(
-                factory,
-                authorization.GetContext(currentUser.Id).AuthorizedSectorIds);
+            _authorization = new AuthorizationService(factory);
+            _userId = currentUser.Id;
             _initialCodigoFJ = initialCodigoFJ?.Trim() ?? string.Empty;
             _initialPeriodDays = initialPeriodDays > 0 ? initialPeriodDays : 90;
 
@@ -122,9 +120,16 @@ namespace TeamOps.UI.Forms
             }
         }
 
+        private OperatorManagerReportService CreateReportService()
+        {
+            _authorization.Demand(_userId, ModuleCodes.Reports, PermissionActions.View);
+            return new OperatorManagerReportService(_factory, _authorization.GetModuleContext(
+                _userId, ModuleCodes.Operators, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+        }
+
         private void SendInit()
         {
-            var init = _service.GetInitialPayload(_currentOperator.ShiftId, _currentOperator.SectorId);
+            var init = CreateReportService().GetInitialPayload(_currentOperator.ShiftId, Program.CurrentSession?.SelectedSectorId ?? 0);
 
             PostJson(new
             {
@@ -150,7 +155,7 @@ namespace TeamOps.UI.Forms
 
         private void SendDirectory(OperatorManagerDirectoryFilter filter)
         {
-            var directory = _service.GetDirectory(filter);
+            var directory = CreateReportService().GetDirectory(filter);
 
             PostJson(new
             {
@@ -194,7 +199,7 @@ namespace TeamOps.UI.Forms
                 throw new InvalidOperationException(L("Selecione um operador para continuar.", "Choose an operator to continue."));
             }
 
-            var report = _service.GetReport(codigoFJ, periodDays);
+            var report = CreateReportService().GetReport(codigoFJ, periodDays);
 
             PostJson(new
             {

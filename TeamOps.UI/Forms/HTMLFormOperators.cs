@@ -114,7 +114,7 @@ namespace TeamOps.UI.Forms
         private void LoadInitialData()
         {
             using var conn = _factory.CreateOpenConnection();
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Operators).AuthorizedSectorIds;
 
             PostJson(new
             {
@@ -269,7 +269,7 @@ namespace TeamOps.UI.Forms
             PostJson(new
             {
                 type = "rows",
-                data = QueryOperators(conn, _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds).ToList()
+                data = QueryOperators(conn, _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Operators).AuthorizedSectorIds).ToList()
             });
         }
 
@@ -307,7 +307,7 @@ namespace TeamOps.UI.Forms
             if (operatorType == "Relief" && selectedSectors.Length < 2)
                 throw new InvalidOperationException(L("Operador Relief deve possuir ao menos dois setores.", "\u30ea\u30ea\u30fc\u30d5\u4f5c\u696d\u8005\u306f2\u3064\u4ee5\u4e0a\u306e\u30bb\u30af\u30bf\u30fc\u304c\u5fc5\u8981\u3067\u3059\u3002"));
 
-            var authorizedSectors = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectors = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Operators).AuthorizedSectorIds;
             if (selectedSectors.Any(id => !authorizedSectors.Contains(id)))
                 throw new UnauthorizedAccessException(L("Existe setor fora do seu escopo autorizado.", "\u6a29\u9650\u7bc4\u56f2\u5916\u306e\u30bb\u30af\u30bf\u30fc\u304c\u542b\u307e\u308c\u3066\u3044\u307e\u3059\u3002"));
 
@@ -363,7 +363,7 @@ namespace TeamOps.UI.Forms
             };
         }
 
-        private static System.Collections.Generic.IEnumerable<dynamic> QueryOperators(
+        private System.Collections.Generic.IEnumerable<dynamic> QueryOperators(
             System.Data.IDbConnection conn,
             IReadOnlySet<int> authorizedSectorIds)
         {
@@ -425,12 +425,15 @@ namespace TeamOps.UI.Forms
                 )
                 ORDER BY o.Status DESC, o.NameRomanji;";
 
-            return conn.Query(sql, new { authorizedSectorIds = authorizedSectorIds.ToArray() });
+            var selected = Program.CurrentSession?.SelectedSectorId;
+            return conn.Query(sql, new { authorizedSectorIds = authorizedSectorIds.ToArray() })
+                .Where(row => !selected.HasValue || (int)row.sectorId == selected.Value
+                    || ((string)row.sectorIdsCsv).Split(',').Contains(selected.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         private void DemandExistingOperatorScope(string codigoFJ)
         {
-            var authorized = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorized = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Operators).AuthorizedSectorIds;
             var sectors = _operatorAccess.GetSectors(codigoFJ).Select(item => item.Id).ToArray();
             if (sectors.Length == 0)
             {

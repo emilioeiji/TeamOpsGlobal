@@ -241,6 +241,11 @@ select {
     color: #0f7d47;
 }
 
+.notice-warning {
+    background: #fff4d6;
+    color: #674900;
+}
+
 .notice-error {
     background: #fde7e5;
     color: #b12a1d;

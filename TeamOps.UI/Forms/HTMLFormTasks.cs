@@ -101,7 +101,7 @@ namespace TeamOps.UI.Forms
         private void LoadInitialData()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Tasks, PermissionActions.View);
-            var context = _authorization.GetContext(_currentUser.Id);
+            var context = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Tasks, Program.CurrentSession?.SelectedSectorId);
             using var conn = _factory.CreateOpenConnection();
 
             PostJson(new
@@ -126,8 +126,7 @@ namespace TeamOps.UI.Forms
                     namePt = item.NamePt,
                     nameJp = string.IsNullOrWhiteSpace(item.NameJp) ? item.NamePt : item.NameJp
                 }).ToList(),
-                defaultSectorId = Program.CurrentSession?.SelectedSectorId
-                    ?? context.AuthorizedSectorIds.FirstOrDefault(),
+                defaultSectorId = Program.CurrentSession?.SelectedSectorId ?? 0,
                 leaders = QueryLeaders(conn, context.AuthorizedSectorIds).ToList(),
                 rows = QueryTasks(conn, context.AuthorizedSectorIds).ToList()
             });
@@ -430,7 +429,7 @@ namespace TeamOps.UI.Forms
 
         private void SendRows(System.Data.IDbConnection conn)
         {
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Tasks, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             PostJson(new
             {
                 type = "rows",

@@ -97,6 +97,7 @@ function hydrate(data) {
     document.getElementById("start").value = data.defaults?.start || "";
     document.getElementById("end").value = data.defaults?.end || "";
     fillSelect("sectorId", data.sectors || []);
+    if (data.defaults?.sectorId) document.getElementById("sectorId").value = String(data.defaults.sectorId);
     fillSelect("categoryId", data.categories || []);
     fillSelect("priorityId", data.priorities || []);
     requestRows();

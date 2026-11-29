@@ -15,25 +15,6 @@ const ACCESS_LABELS = {
     }
 };
 
-const PERMISSION_RULES = {
-    btnOperadores: "operators",
-    btnRelatorios: "reports",
-    btnPresenca: "presence",
-    btnHaidai: "haidai",
-    btnFollowUp: "followup",
-    btnTasks: "tasks",
-    btnMasterCard: "mastercard",
-    btnProduction: "production",
-    btnHikitsugui: "hikitsuguiCreate",
-    btnHikitsuguiLeaderRead: "hikitsuguiRead",
-    btnPR: "prcl",
-    btnCL: "prcl",
-    btnYukyu: "paidleave",
-    btnSobraDePeca: "sobraDePeca",
-    btnAdmin: "organizationAdmin",
-    btnAccessControl: "accessControl"
-};
-
 const I18N = {
     "pt-BR": {
         htmlLang: "pt-BR",
@@ -44,7 +25,8 @@ const I18N = {
         metaOperator: "Operador",
         metaShift: "Turno",
         metaSector: "Setor",
-        allSectors: "Todos os setores autorizados",
+        allSectors: "Todos os meus setores",
+        unavailableSector: "Selecione um setor disponível",
         heroTitle: "Atalhos principais do time",
         heroSubtitle: "",
         statDate: "Data e Hora",
@@ -120,6 +102,7 @@ const I18N = {
         metaShift: "\u30b7\u30d5\u30c8",
         metaSector: "\u30bb\u30af\u30bf\u30fc",
         allSectors: "\u8a31\u53ef\u3055\u308c\u305f\u3059\u3079\u3066\u306e\u30bb\u30af\u30bf\u30fc",
+        unavailableSector: "利用できるセクターを選択してください",
         heroTitle: "\u4e3b\u8981\u30b7\u30e7\u30fc\u30c8\u30ab\u30c3\u30c8",
         heroSubtitle: "",
         statDate: "\u65e5\u6642",
@@ -200,6 +183,8 @@ document.addEventListener("DOMContentLoaded", () => {
 function bindActions() {
     document.querySelectorAll("[data-action]").forEach(button => {
         button.addEventListener("click", () => {
+            if (button.classList.contains("hidden") || state.loading) return;
+            if (button.dataset.action === "logoff") prepareLogoff();
             window.chrome.webview.postMessage(button.dataset.action);
         });
     });
@@ -216,9 +201,20 @@ function bindActions() {
     });
 
     document.getElementById("sectorContext").addEventListener("change", event => {
+        state.pendingRequestId = (state.requestCounter || 0) + 1;
+        state.requestCounter = state.pendingRequestId;
+        state.loading = true;
+        state.pendingModalShown = false;
+        closePendingModal();
+        document.querySelectorAll("[data-action]").forEach(button => button.disabled = true);
+        ["lblOpenTasks", "lblMasterInProgress", "lblMasterFollow"].forEach(id => setText(id, "…"));
+        document.getElementById("pendingTasksList").replaceChildren();
+        document.getElementById("pendingMasterList").replaceChildren();
         window.chrome.webview.postMessage({
             action: "select_sector",
-            sectorId: Number(event.target.value || 0)
+            requestId: state.pendingRequestId,
+            scope: event.target.value === "0" ? "all" : "sector",
+            sectorId: Number(event.target.value)
         });
     });
 
@@ -230,6 +226,7 @@ function bindActions() {
 }
 
 window.chrome?.webview?.addEventListener("message", event => {
+    if (state.signingOut) return;
     const payload = event.data;
 
     if (!payload?.type) {
@@ -246,22 +243,35 @@ window.chrome?.webview?.addEventListener("message", event => {
         return;
     }
 
-    if (payload.type === "sector_context_changed") {
-        state.payload.selectedSectorId = payload.selectedSectorId;
-        renderSectorContext();
-    }
 });
 
 function hydrateDashboard(payload) {
+    if (state.signingOut) return;
+    if (state.pendingRequestId && payload.requestId !== state.pendingRequestId) return;
+    if (payload.requestId && payload.requestId < (state.requestCounter || 0)) return;
+    state.pendingRequestId = 0;
+    const contextKey = `${payload.selectedSectorId ?? "all"}:${(payload.resources || []).filter(r => r.available).map(r => `${r.route}:${r.sectors.join(",")}`).join(";")}`;
+    if (state.contextKey !== contextKey) {
+        state.pendingModalShown = false;
+        closePendingModal();
+    }
+    state.contextKey = contextKey;
+    state.loading = false;
+    payload.openTasksForShift = payload.taskSummary?.count;
+    payload.masterCardsInProgress = payload.masterSummary?.inProgress;
+    payload.masterCardsFollow = payload.masterSummary?.follow;
+    payload.pending = { tasks: payload.taskSummary?.items || [], masterCards: payload.masterSummary?.items || [] };
+    payload.permissions = Object.fromEntries((payload.resources || []).map(r => [r.key, r.available]));
     state.payload = payload;
+    document.querySelectorAll("[data-action]").forEach(button => button.disabled = false);
 
     setLocale(payload.locale || "pt-BR");
     setText("lblUser", payload.user);
     refreshNames();
     setText("lblDate", formatDashboardDate(payload.dateIso, state.locale));
-    setText("lblOpenTasks", payload.openTasksForShift ?? 0);
-    setText("lblMasterInProgress", payload.masterCardsInProgress ?? 0);
-    setText("lblMasterFollow", payload.masterCardsFollow ?? 0);
+    setText("lblOpenTasks", payload.openTasksForShift ?? "—");
+    setText("lblMasterInProgress", payload.masterCardsInProgress ?? "—");
+    setText("lblMasterFollow", payload.masterCardsFollow ?? "—");
     renderPendingModal(payload);
     renderSectorContext();
 
@@ -282,7 +292,17 @@ function renderSectorContext() {
 
     const strings = I18N[state.locale];
     const sectors = state.payload.sectors || [];
+    const selected = state.payload.selectedSectorId;
+    const hasUnavailableSelection = selected != null && !sectors.some(sector => sector.id === selected);
     select.innerHTML = "";
+
+    if (hasUnavailableSelection) {
+        const unavailable = document.createElement("option");
+        unavailable.value = String(selected);
+        unavailable.textContent = strings.unavailableSector;
+        unavailable.disabled = true;
+        select.appendChild(unavailable);
+    }
 
     if (state.payload.canUseAggregateScope) {
         const aggregate = document.createElement("option");
@@ -300,7 +320,7 @@ function renderSectorContext() {
         select.appendChild(option);
     });
 
-    select.value = String(state.payload.selectedSectorId || 0);
+    select.value = String(selected ?? 0);
     select.disabled = select.options.length <= 1;
 }
 
@@ -322,13 +342,38 @@ function refreshNames() {
 }
 
 function applyPermissions(permissions) {
-    Object.entries(PERMISSION_RULES).forEach(([id, permissionKey]) => {
+    (state.payload?.resources || []).forEach(resource => {
+        const id = resource.buttonId, permissionKey = resource.key;
         const button = document.getElementById(id);
         if (!button) return;
 
-        button.classList.toggle("hidden", permissions[permissionKey] !== true);
+        button.classList.toggle("hidden", !resource.available);
+        const sectorNames = (state.payload.sectors || []).filter(s => resource.sectors.includes(s.id))
+            .map(s => localizedValue(s.namePt, s.nameJp));
+        const showScope = !resource.common || (!state.payload.selectedSectorId
+            && resource.sectors.length > 0 && resource.sectors.length < (state.payload.sectors || []).length);
+        button.title = showScope ? sectorNames.join(" / ") : "";
+        let scopeLabel = button.querySelector(".resource-scope");
+        if (!scopeLabel) {
+            scopeLabel = document.createElement("small");
+            scopeLabel.className = "resource-scope";
+            button.appendChild(scopeLabel);
+        }
+        scopeLabel.textContent = showScope ? sectorNames.join(" / ") : "";
     });
 
+    const tasksAvailable = permissions.tasks === true;
+    const masterAvailable = permissions.mastercard === true;
+    ["lblOpenTasks", "lblMasterInProgress", "lblMasterFollow"].forEach(id => {
+        document.getElementById(id).closest(".stat-card").classList.toggle("hidden", id === "lblOpenTasks" ? !tasksAvailable : !masterAvailable);
+    });
+    document.getElementById("pendingTasksList").closest("section").classList.toggle("hidden", !tasksAvailable);
+    document.getElementById("pendingMasterList").closest("section").classList.toggle("hidden", !masterAvailable);
+    document.getElementById("modalTaskCount").closest("article").classList.toggle("hidden", !tasksAvailable);
+    document.getElementById("modalMasterCount").closest("article").classList.toggle("hidden", !masterAvailable);
+    const errors = state.payload?.errors || [];
+    setText("dashboardError", errors.length ? (state.locale === "ja-JP" ? "一部の情報を取得できませんでした。再度開いてください。" : "Algumas informacoes estao indisponiveis. Abra a tela novamente para atualizar.") : "");
+    document.getElementById("dashboardError").classList.toggle("hidden", errors.length === 0);
     document.querySelectorAll("[data-group]").forEach(group => {
         const visibleActions = Array.from(group.querySelectorAll(".action-tile"))
             .filter(button => !button.classList.contains("hidden"));
@@ -341,6 +386,7 @@ function setLocale(locale) {
     state.locale = locale === "ja-JP" ? "ja-JP" : "pt-BR";
 
     const strings = I18N[state.locale];
+    setText("txtLogoff", state.locale === "ja-JP" ? "ログアウト" : "Sair");
     document.documentElement.lang = strings.htmlLang;
     document.title = strings.pageTitle;
 
@@ -424,6 +470,7 @@ function setLocale(locale) {
         setText("lblAccessLevel", label);
         setText("accessBadge", `${strings.profilePrefix} ${label}`);
         renderPendingModal(state.payload);
+        applyPermissions(state.payload.permissions || {});
     }
 }
 
@@ -432,14 +479,16 @@ function renderPendingModal(payload) {
         return;
     }
 
-    const taskCount = Number(payload.openTasksForShift ?? 0);
-    const masterCount = Number(payload.masterCardsInProgress ?? 0) + Number(payload.masterCardsFollow ?? 0);
+    const taskCount = payload.taskSummary ? Number(payload.openTasksForShift ?? 0) : "—";
+    const masterCount = payload.masterSummary ? Number(payload.masterCardsInProgress ?? 0) + Number(payload.masterCardsFollow ?? 0) : "—";
     const pending = payload.pending || {};
 
     setText("modalTaskCount", taskCount);
     setText("modalMasterCount", masterCount);
     renderTaskPendingList(pending.tasks || []);
+    if ((payload.errors || []).includes("tasks")) setText("pendingTasksList", state.locale === "ja-JP" ? "取得できません" : "Informacoes indisponiveis");
     renderMasterPendingList(pending.masterCards || []);
+    if ((payload.errors || []).includes("mastercard")) setText("pendingMasterList", state.locale === "ja-JP" ? "取得できません" : "Informacoes indisponiveis");
 }
 
 function renderTaskPendingList(items) {
@@ -455,7 +504,7 @@ function renderTaskPendingList(items) {
                 <strong>${escapeHtml(item.description || `Task #${item.id}`)}</strong>
                 <span>${escapeHtml(localizedValue(item.assigneeNamePt, item.assigneeNameJp) || "-")}</span>
             </div>
-            <small>${escapeHtml(I18N[state.locale].pendingDue)} ${escapeHtml(formatShortDate(item.dueDate))} | ${escapeHtml(statusLabel(item.status))}</small>
+            <span>${escapeHtml(localizedValue(item.sectorNamePt, item.sectorNameJp))}</span><small>${escapeHtml(I18N[state.locale].pendingDue)} ${escapeHtml(formatShortDate(item.dueDate))} | ${escapeHtml(statusLabel(item.status))}</small>
         </article>
     `).join("");
 }
@@ -473,7 +522,7 @@ function renderMasterPendingList(items) {
                 <strong>${escapeHtml(localizedValue(item.operatorNamePt, item.operatorNameJp) || `MasterCard #${item.id}`)}</strong>
                 <span>${escapeHtml(localizedValue(item.equipmentNamePt, item.equipmentNameJp) || "-")}</span>
             </div>
-            <small>${escapeHtml(statusLabel(item.status))}${item.followDate ? ` | ${escapeHtml(I18N[state.locale].pendingFollow)} ${escapeHtml(formatShortDate(item.followDate))}` : ""}</small>
+            <span>${escapeHtml(localizedValue(item.sectorNamePt, item.sectorNameJp))}</span><small>${escapeHtml(statusLabel(item.status))}${item.followDate ? ` | ${escapeHtml(I18N[state.locale].pendingFollow)} ${escapeHtml(formatShortDate(item.followDate))}` : ""}</small>
         </article>
     `).join("");
 }
@@ -499,6 +548,19 @@ function maybeShowPendingModal(payload) {
 function closePendingModal() {
     document.body.classList.remove("modal-open");
     document.getElementById("pendingModal").classList.add("hidden");
+}
+
+function prepareLogoff() {
+    state.signingOut = true;
+    state.loading = true;
+    state.payload = null;
+    closePendingModal();
+    ["lblUser", "lblOperator", "lblShift", "lblOpenTasks", "lblMasterInProgress", "lblMasterFollow"].forEach(id => setText(id, "-"));
+    document.getElementById("pendingTasksList").replaceChildren();
+    document.getElementById("pendingMasterList").replaceChildren();
+    document.getElementById("sectorContext").replaceChildren();
+    document.querySelectorAll("[data-action]").forEach(button => button.disabled = true);
+    document.querySelectorAll("[data-group]").forEach(group => group.classList.add("hidden"));
 }
 
 function localizedValue(pt, jp) {

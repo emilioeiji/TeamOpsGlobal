@@ -55,16 +55,26 @@ namespace TeamOps.UI
                     return;
             }
 
-            using (var loginForm = new Forms.FormLogin())
+            while (true)
             {
-                if (loginForm.ShowDialog() == DialogResult.OK && Program.CurrentUser != null)
-                {
-                    var authorization = new AuthorizationService(ConnectionFactory);
-                    var access = authorization.GetContext(Program.CurrentUser.Id);
-                    CurrentSession = new UserSession(access, authorization.GetAuthorizedSectors(access));
-                    Application.Run(new Forms.FormDashboardHtml(Program.CurrentUser));
-                }
+                ClearSession();
+                using (var loginForm = new Forms.FormLogin())
+                    if (loginForm.ShowDialog() != DialogResult.OK || CurrentUser == null)
+                        break;
+                var authorization = new AuthorizationService(ConnectionFactory);
+                var access = authorization.GetContext(CurrentUser.Id);
+                CurrentSession = new UserSession(access, authorization.GetAuthorizedSectors(access));
+                using var dashboard = new Forms.FormDashboardHtml(CurrentUser);
+                Application.Run(dashboard);
+                ClearSession();
+                if (!dashboard.ReturnToLogin) break;
             }
+        }
+
+        public static void ClearSession()
+        {
+            CurrentUser = null;
+            CurrentSession = null;
         }
 
         public static void SetCurrentLocale(string? locale)

@@ -152,14 +152,11 @@ namespace TeamOps.UI.Forms
         private async Task LoadInitialAsync()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Production, PermissionActions.View);
-            var access = _authorization.GetContext(_currentUser.Id);
+            var access = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Production, Program.CurrentSession?.SelectedSectorId);
             var authorizedSectorIds = access.AuthorizedSectorIds;
             var defaultDate = DateTime.Today;
             var defaultShiftId = _currentOperator.ShiftId;
-            var defaultSectorId = Program.CurrentSession?.SelectedSectorId
-                ?? (string.Equals(access.ScopeMode, "OrganizationTree", StringComparison.Ordinal)
-                    ? 0
-                    : authorizedSectorIds.FirstOrDefault());
+            var defaultSectorId = Program.CurrentSession?.SelectedSectorId ?? 0;
 
             await _databaseOperationGate.WaitAsync();
             try
@@ -249,7 +246,7 @@ namespace TeamOps.UI.Forms
 
         private async Task SendDashboardAsync(ProductionDashboardFilter filter)
         {
-            DemandProductionScope(PermissionActions.View, filter.SectorId);
+            filter.AuthorizedSectorIds = GetViewSectorIds(filter.SectorId);
             ClearOperatorDetailCache();
             await _databaseOperationGate.WaitAsync();
             try
@@ -574,11 +571,7 @@ namespace TeamOps.UI.Forms
             try
             {
                 var sectorId = GetMachineSectorId(machineId);
-                _authorization.Demand(
-                    _currentUser.Id,
-                    ModuleCodes.Production,
-                    PermissionActions.View,
-                    sectorId);
+                GetViewSectorIds(sectorId);
                 var rows = await Task.Run(() =>
                 {
                     using var conn = _factory.CreateOpenConnection();
@@ -630,7 +623,7 @@ namespace TeamOps.UI.Forms
 
         private async Task SendOperatorDetailAsync(ProductionDashboardFilter filter, string operatorCodigoFJ)
         {
-            DemandProductionScope(PermissionActions.View, filter.SectorId);
+            filter.AuthorizedSectorIds = GetViewSectorIds(filter.SectorId);
             var cacheKey = BuildOperatorDetailCacheKey(filter, operatorCodigoFJ);
             lock (_operatorDetailCacheLock)
             {
@@ -708,6 +701,7 @@ namespace TeamOps.UI.Forms
                 filter.Date.Date.ToString("yyyy-MM-dd"),
                 filter.ShiftId,
                 filter.SectorId,
+                string.Join(",", filter.AuthorizedSectorIds ?? []),
                 filter.LocalId,
                 filter.MachineId,
                 filter.MachineCode?.Trim() ?? string.Empty,
@@ -725,6 +719,9 @@ namespace TeamOps.UI.Forms
         private static string BuildImportMessage(ProductionImportResult result)
         {
             var message = $"{L("Arquivos", "\u30d5\u30a1\u30a4\u30eb")}: {result.FilesRead} | {L("Linhas", "\u884c")}: {result.LinesRead} | {L("Importadas", "\u53d6\u8fbc\u6e08\u307f")}: {result.Imported} | {L("Ignoradas", "\u9664\u5916")}: {result.Ignored}";
+
+            if (result.UnchangedEventFiles > 0)
+                message += $" | {L("Arquivos sem alteracao", "変更のないファイル")}: {result.UnchangedEventFiles}";
 
             if (result.MachinesCreated > 0)
             {
@@ -922,13 +919,22 @@ namespace TeamOps.UI.Forms
             if (sectorId > 0)
                 return;
 
-            var authorized = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorized = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Production, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             using var conn = _factory.CreateOpenConnection();
             var allActive = conn.Query<int>("SELECT Id FROM Sectors WHERE IsActive = 1;").ToHashSet();
             if (!allActive.SetEquals(authorized))
                 throw new UnauthorizedAccessException(L(
                     "Selecione um setor explicito para este escopo.",
                     "この範囲ではセクターを明示的に選択してください。"));
+        }
+
+        private int[] GetViewSectorIds(int sectorId)
+        {
+            var ids = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Production,
+                Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
+            if (sectorId < 0 || (sectorId > 0 && !ids.Contains(sectorId)))
+                throw new UnauthorizedAccessException(L("Setor fora do escopo autorizado.", "許可された範囲外のセクターです。"));
+            return ids.OrderBy(id => id).ToArray();
         }
 
         private int GetMachineSectorId(int machineId)

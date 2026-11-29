@@ -139,6 +139,33 @@ input[readonly] {
     color: #4b5f76;
 }
 
+.operator-sector-field {
+    margin: 18px 0 0;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+}
+
+.operator-sector-field legend {
+    font-weight: 600;
+}
+
+#operatorSectors {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 20px;
+}
+
+#operatorSectors label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#operatorSectors input {
+    width: auto;
+    min-height: 0;
+}
+
 .actions {
     display: flex;
     justify-content: flex-end;

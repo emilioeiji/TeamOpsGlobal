@@ -18,7 +18,9 @@ namespace TeamOps.UI.Forms
     public sealed class HTMLFormProductionManagementReport : Form
     {
         private readonly Operator _currentOperator;
-        private readonly ProductionManagementReportService _service;
+        private readonly SqliteConnectionFactory _factory;
+        private readonly AuthorizationService _authorization;
+        private readonly int _userId;
         private readonly Microsoft.Web.WebView2.WinForms.WebView2 _webView;
 
         public HTMLFormProductionManagementReport(
@@ -27,12 +29,9 @@ namespace TeamOps.UI.Forms
             Operator currentOperator)
         {
             _currentOperator = currentOperator;
-            var authorization = new AuthorizationService(factory);
-            authorization.Demand(currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
-            authorization.Demand(currentUser.Id, ModuleCodes.Production, PermissionActions.View);
-            _service = new ProductionManagementReportService(
-                factory,
-                authorization.GetContext(currentUser.Id).AuthorizedSectorIds);
+            _factory = factory;
+            _authorization = new AuthorizationService(factory);
+            _userId = currentUser.Id;
 
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text = L("Relatorio Gerencial de Producao", "Production Management Report");
@@ -112,14 +111,19 @@ namespace TeamOps.UI.Forms
             }
         }
 
+        private ProductionManagementReportService CreateReportService()
+        {
+            _authorization.Demand(_userId, ModuleCodes.Reports, PermissionActions.View);
+            return new ProductionManagementReportService(_factory, _authorization.GetModuleContext(
+                _userId, ModuleCodes.Production, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+        }
+
         private void SendInit()
         {
-            var init = _service.GetInitialPayload();
+            var init = CreateReportService().GetInitialPayload();
             var endDate = DateTime.Today;
             var startDate = endDate.AddDays(-29);
-            var defaultSectorId = init.Sectors.Any(item => item.Id == _currentOperator.SectorId)
-                ? _currentOperator.SectorId
-                : init.Sectors.FirstOrDefault()?.Id ?? 0;
+            var defaultSectorId = Program.CurrentSession?.SelectedSectorId ?? 0;
 
             PostJson(new
             {
@@ -158,7 +162,7 @@ namespace TeamOps.UI.Forms
         private void SendReport(ProductionManagementReportFilter filter)
         {
             var watch = Stopwatch.StartNew();
-            var report = _service.BuildReport(filter, _currentOperator.CodigoFJ);
+            var report = CreateReportService().BuildReport(filter, _currentOperator.CodigoFJ);
             watch.Stop();
 
             PostJson(new

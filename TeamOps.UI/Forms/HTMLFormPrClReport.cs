@@ -97,7 +97,7 @@ namespace TeamOps.UI.Forms
         private void SendInit()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.PrCl, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             var today = DateTime.Today;
             PostJson(new
             {
@@ -109,7 +109,8 @@ namespace TeamOps.UI.Forms
                     defaults = new
                     {
                         start = today.AddMonths(-1).ToString("yyyy-MM-dd"),
-                        end = today.ToString("yyyy-MM-dd")
+                        end = today.ToString("yyyy-MM-dd"),
+                        sectorId = Program.CurrentSession?.SelectedSectorId
                     },
                     sectors = new SectorRepository(_factory).GetAll()
                         .Where(item => authorizedSectorIds.Contains(item.Id))
@@ -127,7 +128,7 @@ namespace TeamOps.UI.Forms
                 ModuleCodes.PrCl,
                 PermissionActions.View,
                 filter.SectorId);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds.ToArray();
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.PrCl, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds.ToArray();
             using var conn = _factory.CreateOpenConnection();
             var table = _isPr ? "PR" : "CL";
             var categoryTable = _isPr ? "PRCategorias" : "CLCategorias";
@@ -199,7 +200,7 @@ namespace TeamOps.UI.Forms
             if (string.IsNullOrWhiteSpace(fileName) || Path.GetFileName(fileName) != fileName)
                 throw new UnauthorizedAccessException(L("Nome de arquivo invalido.", "Invalid file name."));
 
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds.ToArray();
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.PrCl, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds.ToArray();
             using (var conn = _factory.CreateOpenConnection())
             {
                 var table = _isPr ? "PR" : "CL";

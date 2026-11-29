@@ -20,7 +20,7 @@ namespace TeamOps.UI.Forms
         private readonly SqliteConnectionFactory _factory;
         private readonly Operator _currentOperator;
         private readonly User _currentUser;
-        private readonly OperatorManagerReportService _service;
+        private readonly AuthorizationService _authorization;
         private readonly Microsoft.Web.WebView2.WinForms.WebView2 _webView;
 
         public HTMLFormPresenceReport(SqliteConnectionFactory factory, User currentUser, Operator currentOperator)
@@ -28,12 +28,7 @@ namespace TeamOps.UI.Forms
             _factory = factory;
             _currentUser = currentUser;
             _currentOperator = currentOperator;
-            var authorization = new AuthorizationService(factory);
-            authorization.Demand(currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
-            authorization.Demand(currentUser.Id, ModuleCodes.Presence, PermissionActions.View);
-            _service = new OperatorManagerReportService(
-                factory,
-                authorization.GetContext(currentUser.Id).AuthorizedSectorIds);
+            _authorization = new AuthorizationService(factory);
 
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text = L("Relatorio de Presenca", "Attendance Report");
@@ -113,9 +108,16 @@ namespace TeamOps.UI.Forms
             }
         }
 
+        private OperatorManagerReportService CreateReportService()
+        {
+            _authorization.Demand(_currentUser.Id, ModuleCodes.Reports, PermissionActions.View);
+            return new OperatorManagerReportService(_factory, _authorization.GetModuleContext(
+                _currentUser.Id, ModuleCodes.Presence, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+        }
+
         private void SendInit()
         {
-            var init = _service.GetInitialPayload(_currentOperator.ShiftId, _currentOperator.SectorId);
+            var init = CreateReportService().GetInitialPayload(_currentOperator.ShiftId, Program.CurrentSession?.SelectedSectorId ?? 0);
             var endDate = DateTime.Today;
             var startDate = endDate.AddDays(-29);
 
@@ -144,7 +146,7 @@ namespace TeamOps.UI.Forms
         private void SendReport(OperatorPresenceReportFilter filter)
         {
             var watch = Stopwatch.StartNew();
-            var report = _service.GetPresenceReport(filter);
+            var report = CreateReportService().GetPresenceReport(filter);
             watch.Stop();
 
             PostJson(new

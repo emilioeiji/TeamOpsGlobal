@@ -112,8 +112,7 @@ namespace TeamOps.UI.Forms
                   ORDER BY Id;"
             ).ToList();
 
-            var authorizedSectorIds = Program.CurrentSession?.Access.AuthorizedSectorIds
-                ?? throw new InvalidOperationException("Sessao de acesso nao inicializada.");
+            var authorizedSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
 
             var sectors = conn.Query(
                 @"SELECT
@@ -204,8 +203,7 @@ namespace TeamOps.UI.Forms
                 ORDER BY NameRomanji;";
 
             var rows = conn.Query<MemberRow>(sql).ToList();
-            var authorizedSectorIds = Program.CurrentSession?.Access.AuthorizedSectorIds
-                ?? throw new InvalidOperationException("Sessao de acesso nao inicializada.");
+            var authorizedSectorIds = new AuthorizationService(_factory).GetModuleContext(_currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             rows = rows.Where(row => row.SectorId.HasValue && authorizedSectorIds.Contains(row.SectorId.Value)).ToList();
 
             if (shiftId > 0)
@@ -266,8 +264,12 @@ namespace TeamOps.UI.Forms
                 start.Date,
                 end.Date.AddDays(1));
 
+            var visibleSectors = new AuthorizationService(_factory).GetModuleContext(
+                _currentUser.Id, TeamOps.Core.Security.ModuleCodes.Hikitsugui,
+                Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             rows = rows
                 .Where(row => visibleIds.Contains(row.Id))
+                .Where(row => visibleSectors.Any(id => _audienceService.IsTargetedToSector(row.Id, id)))
                 .Where(row => sectorId == 0 || _audienceService.IsTargetedToSector(row.Id, sectorId))
                 .ToList();
 

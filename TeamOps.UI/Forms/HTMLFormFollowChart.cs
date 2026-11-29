@@ -109,12 +109,8 @@ namespace TeamOps.UI.Forms
         private void LoadInitial()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.FollowUp, PermissionActions.View);
-            var context = _authorization.GetContext(_currentUser.Id);
             var filter = CreateDefaultFilter();
-            filter.SectorId = Program.CurrentSession?.SelectedSectorId
-                ?? (string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal)
-                    ? 0
-                    : context.AuthorizedSectorIds.FirstOrDefault());
+            filter.SectorId = Program.CurrentSession?.SelectedSectorId ?? 0;
 
             PostJson(new
             {
@@ -177,7 +173,7 @@ namespace TeamOps.UI.Forms
 
         private object BuildFilterOptions()
         {
-            var context = _authorization.GetContext(_currentUser.Id);
+            var context = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.FollowUp, Program.CurrentSession?.SelectedSectorId);
             var shifts = _shiftRepo.GetAll()
                 .Select(x => new { id = x.Id, name = x.NamePt })
                 .ToList();
@@ -197,7 +193,7 @@ namespace TeamOps.UI.Forms
                 .Where(x => context.AuthorizedSectorIds.Contains(x.Id))
                 .Select(x => new { id = x.Id, name = x.NamePt })
                 .ToList();
-            if (string.Equals(context.ScopeMode, "OrganizationTree", StringComparison.Ordinal))
+            if (Program.CurrentSession?.SelectedSectorId == null)
                 sectors.Insert(0, new { id = 0, name = L("Todos", "\u3059\u3079\u3066") });
 
             return new
@@ -216,7 +212,7 @@ namespace TeamOps.UI.Forms
                 ModuleCodes.FollowUp,
                 PermissionActions.View,
                 filter.SectorId);
-            var authorizedSectorIds = _authorization.GetContext(_currentUser.Id).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.FollowUp, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
             var endExclusive = filter.End.Date.AddDays(1);
             var list = _followRepo.GetByPeriod(filter.Start.Date, endExclusive);
             list = list.Where(x => authorizedSectorIds.Contains(x.SectorId)).ToList();

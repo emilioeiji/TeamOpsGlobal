@@ -113,6 +113,7 @@ namespace TeamOps.UI.Forms
                 organizationNodes = payload.OrganizationNodes.Select(item => new { id = item.Id, parentId = item.ParentId, nodeType = item.NodeType, code = item.Code, namePt = item.NamePt, nameJp = item.NameJp }),
                 sectors = payload.Sectors.Select(item => new { id = item.Id, organizationNodeId = item.OrganizationNodeId, code = item.Code, namePt = item.NamePt, nameJp = item.NameJp }),
                 canManagePermissionMatrix,
+                canGrantAdminAccess = new AuthorizationService(Program.ConnectionFactory).GetContext(CurrentUserId).HierarchyRank == 6,
                 permissionModules = ModuleCodes.All,
                 permissionActions = PermissionActions.All,
                 permissionProfiles = permissionPayload?.Profiles.Select(item => new
@@ -134,14 +135,14 @@ namespace TeamOps.UI.Forms
                     id = item.Id, login = item.Login, codigoFJ = item.CodigoFJ, name = item.Name,
                     profileCode = item.ProfileCode, profileNamePt = item.ProfileNamePt, profileNameJp = item.ProfileNameJp,
                     referenceNodeId = item.ReferenceNodeId, referenceCode = item.ReferenceCode, isActive = item.IsActive,
-                    sectorIds = item.SectorIds, createdAt = item.CreatedAt
+                    sectorIds = item.SectorIds, createdAt = item.CreatedAt, adminAccessEnabled = item.AdminAccessEnabled
                 })
             });
         }
 
         private static UserAdministrationSaveRequest ToRequest(JsRequest msg) => new(
             (msg.login ?? string.Empty).Trim(), (msg.codigoFJ ?? string.Empty).Trim(), (msg.name ?? string.Empty).Trim(),
-            (msg.profileCode ?? string.Empty).Trim(), msg.referenceNodeId, msg.sectorIds ?? [], msg.isActive);
+            (msg.profileCode ?? string.Empty).Trim(), msg.referenceNodeId, msg.sectorIds ?? [], msg.isActive, msg.adminAccessEnabled);
 
         private static void DemandMatchingPasswords(JsRequest msg)
         {
