@@ -218,9 +218,10 @@ namespace TeamOps.UI.Forms
                         shortCode = item.ShortCode
                     }),
                     operators = init.Operators
-                        .Where(item => authorizedSectorIds.Contains(item.SectorId))
+                        .Where(item => authorizedSectorIds.Contains(item.SectorId) || item.LinkedSectorIds.Any(authorizedSectorIds.Contains))
                         .Select(item => new
                     {
+                        linkedSectorIds = item.LinkedSectorIds.Where(authorizedSectorIds.Contains),
                         codigoFJ = item.CodigoFJ,
                         name = item.Name,
                         sectorId = item.SectorId,

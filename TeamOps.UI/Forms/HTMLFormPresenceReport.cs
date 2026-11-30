@@ -235,6 +235,8 @@ namespace TeamOps.UI.Forms
                         holidayWorkHours = item.HolidayWorkHours,
                         totalOvertimeHours = item.TotalOvertimeHours,
                         domingoShukkinTotalHours = item.DomingoShukkinTotalHours,
+                        normalWorkedHours = item.RealizedOvertimeHours - item.HolidayWorkHours,
+                        additionalSundayHours = item.DomingoShukkinTotalHours - item.RealizedOvertimeHours,
                         overtimeLimitDifferenceHours = item.OvertimeLimitDifferenceHours,
                         overtimeRiskLevel = item.OvertimeRiskLevel,
                         totalOvertimeRiskLevel = item.TotalOvertimeRiskLevel,

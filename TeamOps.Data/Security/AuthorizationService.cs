@@ -154,6 +154,25 @@ namespace TeamOps.Data.Security
                     $"Acesso negado para {moduleCode}:{actionCode} no escopo solicitado.");
         }
 
+        public void DemandProductionImport(int userId, int sectorId, int? selectedSectorId)
+        {
+            if (sectorId < 0)
+                throw new ArgumentException("Selecione um setor valido.");
+            var sectors = GetModuleContext(userId, ModuleCodes.Production, selectedSectorId, PermissionActions.Edit).AuthorizedSectorIds;
+            if (sectorId > 0 && sectors.Contains(sectorId)) return;
+            if (sectorId == 0 && sectors.Count > 0)
+            {
+                using var conn = _factory.CreateOpenConnection();
+                using var command = conn.CreateCommand();
+                command.CommandText = "SELECT Id FROM Sectors WHERE IsActive=1";
+                using var rows = command.ExecuteReader();
+                var active = new HashSet<int>();
+                while (rows.Read()) active.Add(rows.GetInt32(0));
+                if (active.SetEquals(sectors)) return;
+            }
+            throw new UnauthorizedAccessException("Selecione um setor autorizado para importar.");
+        }
+
         public void DemandSectorOrAggregate(int userId, string moduleCode, string actionCode, int sectorId)
         {
             if (sectorId > 0)

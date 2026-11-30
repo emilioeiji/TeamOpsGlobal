@@ -51,14 +51,30 @@ namespace TeamOps.Services
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             var result = new ProductionImportResult();
 
+            using var conn = _factory.CreateOpenConnection();
+            var cleanup = options?.CleanExistingEvents == true ? options.CleanupFilter
+                ?? throw new InvalidOperationException("Reimportacao requer um recorte.") : null;
+            var start = cleanup?.Date.Date ?? DateTime.Today.AddDays(-1);
+            var end = cleanup == null ? DateTime.Today.AddDays(1) : start.AddDays(1);
+            if (cleanup?.ShiftId > 0)
+            {
+                var shift = conn.QuerySingle<(string Pt, string Jp)>("SELECT NamePt, NameJp FROM Shifts WHERE Id=@ShiftId", cleanup);
+                var period = new ProductionAnalyticsService(_factory).GetShiftPeriod(start,
+                    ProductionAnalyticsService.BuildShiftPeriodHint(shift.Pt, shift.Jp));
+                start = period.Start;
+                end = period.End;
+            }
+            var importDates = Enumerable.Range(0, (end.AddTicks(-1).Date - start.Date).Days + 1).Select(offset => start.Date.AddDays(offset));
+            var scope = options?.SectorId ?? options?.CleanupFilter?.SectorId ?? 0;
+            if (scope < 0 || (cleanup != null && (cleanup.SectorId != scope || cleanup.LocalId < 0 || cleanup.MachineId < 0 || cleanup.ShiftId < 0)))
+                throw new InvalidOperationException("Recorte de importacao invalido.");
             var batchWatch = Stopwatch.StartNew();
             using var batchLock = AcquireBatchLock(settings);
             ExecuteBatchIfConfigured(settings, result);
             Record(result, "Batch", batchWatch);
 
             var discoverWatch = Stopwatch.StartNew();
-            var importDates = ResolveImportDates(options);
-            var files = new Dictionary<string, int>(TextComparer);
+            var files = new Dictionary<string, HashSet<int>>(TextComparer);
             foreach (var date in importDates)
             {
                 AddSource(settings.DadEventPath, _sectorIds.Dad, date);
@@ -73,27 +89,26 @@ namespace TeamOps.Services
                     throw new InvalidOperationException($"Modelo de nome de arquivo de producao invalido: {pattern}");
 
                 var path = StoragePathResolver.Resolve(expanded, settings.EventsDirectory, AppContext.BaseDirectory);
-                if (!files.TryAdd(path, sectorId) && files[path] != sectorId)
-                    throw new InvalidOperationException($"DAD e G-Bareru apontam para o mesmo arquivo: {path}");
+                if (!files.TryGetValue(path, out var sectors)) files[path] = sectors = new();
+                sectors.Add(sectorId);
             }
             Record(result, "DiscoverFiles", discoverWatch);
 
             var parsedRows = new List<ParsedLine>();
             var readElapsed = 0L;
             var parseElapsed = 0L;
-            var openWatch = Stopwatch.StartNew();
-            using var conn = _factory.CreateOpenConnection();
-            Record(result, "OpenConnection", openWatch);
             var verified = new List<(string Path, int SectorId, string Hash)>();
             var processed = new List<(string Path, int SectorId, string Hash)>();
-            foreach (var (filePath, sectorId) in files)
+            foreach (var (filePath, configuredSectors) in files)
             {
                 if (!File.Exists(filePath))
                 {
+                    if (cleanup != null && (scope == 0 || configuredSectors.Contains(scope)))
+                        throw new InvalidOperationException($"Fonte ausente: {filePath}");
                     PushError(result, $"Arquivo de eventos ausente ou inacessivel: {filePath}");
                     continue;
                 }
-                var isDadFile = sectorId == _sectorIds.Dad;
+                var sectors = scope > 0 ? new[] { scope } : new[] { _sectorIds.Dad, _sectorIds.GBareru };
 
                 var readWatch = Stopwatch.StartNew();
                 byte[] bytes;
@@ -103,14 +118,15 @@ namespace TeamOps.Services
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    if (cleanup != null) throw;
                     PushError(result, $"Arquivo de eventos indisponivel: {filePath} ({ex.Message})");
                     continue;
                 }
                 result.FilesRead++;
                 var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-                if (options?.CleanExistingEvents != true && IsProcessed(filePath, sectorId, hash))
+                if (options?.CleanExistingEvents != true && sectors.All(id => IsProcessed(filePath, id, hash)))
                 {
-                    verified.Add((filePath, sectorId, hash));
+                    verified.AddRange(sectors.Select(id => (filePath, id, hash)));
                     result.UnchangedEventFiles++;
                     readElapsed += readWatch.ElapsedMilliseconds;
                     continue;
@@ -126,12 +142,9 @@ namespace TeamOps.Services
                 foreach (var line in lines)
                 {
                     result.LinesRead++;
-                    if (isDadFile)
-                    {
-                        result.DadLinesRead++;
-                    }
+                    var isDadFile = configuredSectors.Contains(_sectorIds.Dad);
 
-                    if (!TryParseLine(filePath, line, out var parsed, out var ignoreReason) || parsed.SectorId != sectorId)
+                    if (!TryParseLine(filePath, line, out var parsed, out var ignoreReason))
                     {
                         validFile = false;
                         if (ignoreReason.Length == 0) ignoreReason = $"Linha de processo inesperada em {filePath}: {parsed.LineCode}";
@@ -145,10 +158,14 @@ namespace TeamOps.Services
                         continue;
                     }
 
+                    if (!parsed.SectorId.HasValue || !sectors.Contains(parsed.SectorId.Value)) continue;
+                    if (parsed.SectorId == _sectorIds.Dad) result.DadLinesRead++;
                     parsed.SourceFile = Path.GetFileName(filePath);
                     parsedRows.Add(parsed);
                 }
-                if (validFile) processed.Add((filePath, sectorId, hash));
+                if (validFile) processed.AddRange(sectors.Select(id => (filePath, id, hash)));
+                else if (cleanup != null)
+                    throw new InvalidOperationException($"Arquivo de eventos invalido: {filePath}");
                 parseWatch.Stop();
                 parseElapsed += parseWatch.ElapsedMilliseconds;
             }
@@ -164,33 +181,16 @@ namespace TeamOps.Services
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Count();
 
-            if (options?.CleanExistingEvents == true)
+            if (cleanup != null)
             {
-                if (options.CleanupFilter == null)
-                {
-                    throw new InvalidOperationException("Reimportacao com limpeza requer um filtro de recorte.");
-                }
-
-                if (parsedRows.Count == 0)
-                {
-                    throw new InvalidOperationException("Reimportacao com limpeza cancelada: nenhum registro valido foi encontrado para importar.");
-                }
-
-                var cleanupDate = options.CleanupFilter.Date.Date;
-                var sectors = options.CleanupFilter.SectorId > 0
-                    ? new[] { options.CleanupFilter.SectorId }
-                    : new[] { _sectorIds.Dad, _sectorIds.GBareru };
+                parsedRows.RemoveAll(row => row.EventDateTime < start || row.EventDateTime >= end);
+                var sectors = scope > 0 ? new[] { scope } : new[] { _sectorIds.Dad, _sectorIds.GBareru };
                 foreach (var sector in sectors)
                 {
-                    if (!processed.Any(file => file.SectorId == sector) ||
-                        !parsedRows.Any(row => row.SectorId == sector && row.EventDateTime.Date == cleanupDate))
-                        throw new InvalidOperationException($"Reimportacao cancelada: fonte ausente, invalida ou sem dados para o setor {sector} em {cleanupDate:yyyy-MM-dd}.");
+                    if (!parsedRows.Any(row => row.SectorId == sector))
+                        throw new InvalidOperationException($"Reimportacao cancelada: nenhum evento do setor {sector} no periodo.");
                 }
             }
-
-            var cleanup = options?.CleanExistingEvents == true ? options.CleanupFilter : null;
-            if (cleanup != null)
-                parsedRows.RemoveAll(row => row.EventDateTime.Date != cleanup.Date.Date || (cleanup.SectorId > 0 && row.SectorId != cleanup.SectorId));
 
             bool IsProcessed(string path, int sectorId, string hash, System.Data.IDbTransaction? transaction = null)
                 => conn.ExecuteScalar<bool>("SELECT EXISTS(SELECT 1 FROM ProductionEventFiles WHERE Path=@path AND SectorId=@sectorId AND Hash=@hash);",
@@ -201,13 +201,6 @@ namespace TeamOps.Services
             Record(result, "BeginTransaction", txWatch);
             if (verified.Any(file => !IsProcessed(file.Path, file.SectorId, file.Hash, tx)))
                 throw new InvalidOperationException("Os eventos foram alterados durante a leitura. Repita a importacao.");
-
-            if (options?.CleanExistingEvents == true && options.CleanupFilter != null)
-            {
-                var cleanupWatch = Stopwatch.StartNew();
-                CleanupExistingEvents(conn, tx, options.CleanupFilter, parsedRows, result);
-                Record(result, "Cleanup", cleanupWatch);
-            }
 
             var loadMachinesWatch = Stopwatch.StartNew();
             var machineCache = parsedRows.Count == 0 ? new Dictionary<string, Machine>(TextComparer) : conn.Query<Machine>(
@@ -247,12 +240,12 @@ namespace TeamOps.Services
             Record(result, "LoadStatuses", loadStatusesWatch);
 
             var planWatch = Stopwatch.StartNew();
-            _planImporter.ImportLatestPlanFiles(
+            if (cleanup == null) _planImporter.ImportLatestPlanFiles(
                 conn,
                 tx,
                 settings.EventsDirectory,
                 settings.SourceDatDirectory,
-                result);
+                result, scope > 0 ? area => _ec2Importer.ResolveSectorId(area) == scope : null);
             Record(result, "ImportPlans", planWatch);
 
             var resolveWatch = Stopwatch.StartNew();
@@ -265,7 +258,11 @@ namespace TeamOps.Services
                 try
                 {
                     var machineKey = ProductionMachineRepository.BuildMachineKey(parsed.MachineCode, parsed.LineCode);
-                    if (!machineCache.TryGetValue(machineKey, out var machine))
+                    machineCache.TryGetValue(machineKey, out var machine);
+                    if (scope > 0 && machine?.SectorId is int owner && owner != scope)
+                        throw new InvalidOperationException($"Maquina {machineKey} cadastrada em outro setor.");
+                    if (cleanup != null && ((cleanup.MachineId > 0 && machine?.Id != cleanup.MachineId) || (cleanup.LocalId > 0 && machine?.LocalId != cleanup.LocalId))) continue;
+                    if (machine == null)
                     {
                         machine = _machineRepository.EnsureMachine(conn, parsed.MachineCode, parsed.LineCode, parsed.SectorId);
                         machineCache[machineKey] = machine;
@@ -282,9 +279,6 @@ namespace TeamOps.Services
                         machineCache[machineKey] = machine;
                     }
 
-                    if (cleanup != null && ((cleanup.MachineId > 0 && machine.Id != cleanup.MachineId)
-                        || (cleanup.LocalId > 0 && machine.LocalId != cleanup.LocalId)))
-                        continue;
                     var statusKey = BuildStatusKey(parsed.SectorId, parsed.StatusCode);
                     if (!knownStatusCodes.Contains(statusKey))
                     {
@@ -328,6 +322,12 @@ namespace TeamOps.Services
             }
             Record(result, "ResolveMachinesStatuses", resolveWatch);
 
+            if (cleanup != null)
+            {
+                var cleanupWatch = Stopwatch.StartNew();
+                CleanupExistingEvents(conn, tx, cleanup, start, end, machineEvents, result);
+                Record(result, "Cleanup", cleanupWatch);
+            }
             var duplicateWatch = Stopwatch.StartNew();
             var candidates = FilterDuplicateEvents(conn, tx, machineEvents, result);
             Record(result, "DuplicateCheck", duplicateWatch);
@@ -337,6 +337,8 @@ namespace TeamOps.Services
                 ? 0
                 : _eventRepository.InsertOrIgnoreMany(conn, tx, candidates);
             result.Imported += affected;
+            if (cleanup != null && affected != candidates.Count)
+                throw new InvalidOperationException("Reposicao incompleta. Reimportacao cancelada.");
             if (affected < candidates.Count)
             {
                 result.Ignored += candidates.Count - affected;
@@ -361,25 +363,11 @@ namespace TeamOps.Services
             Record(result, "Commit", commitWatch);
 
             var ec2Watch = Stopwatch.StartNew();
-            _ec2Importer.ImportIfConfigured(result);
+            if (cleanup == null) _ec2Importer.ImportIfConfigured(result, scope);
             AddElapsed(result, "Ec2Import", ec2Watch);
 
             Record(result, "Total", totalWatch);
             return result;
-        }
-
-        private static IReadOnlyList<DateTime> ResolveImportDates(ProductionImportOptions? options)
-        {
-            if (options?.CleanupFilter != null)
-            {
-                return new[] { options.CleanupFilter.Date.Date };
-            }
-
-            return new[]
-            {
-                DateTime.Today.AddDays(-1).Date,
-                DateTime.Today.Date
-            };
         }
 
         private static List<MachineEvent> FilterDuplicateEvents(
@@ -1008,25 +996,28 @@ namespace TeamOps.Services
             result.BatchMessage = "BAT executado com sucesso.";
         }
 
-        private static void CleanupExistingEvents(
+        private void CleanupExistingEvents(
             System.Data.IDbConnection conn,
             System.Data.IDbTransaction tx,
-            ProductionDashboardFilter filter,
-            IReadOnlyList<ParsedLine> replacement,
+            ProductionDashboardFilter filter, DateTime start, DateTime end,
+            IReadOnlyList<MachineEvent> replacement,
             ProductionImportResult result)
         {
-            var start = filter.Date.Date.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-            var end = filter.Date.Date.AddDays(1).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-
             var conditions = new StringBuilder("WHERE EventDateTime >= @start AND EventDateTime < @end");
             var parameters = new DynamicParameters();
-            parameters.Add("@start", start);
-            parameters.Add("@end", end);
+            parameters.Add("@start", start.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            parameters.Add("@end", end.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
 
             if (filter.SectorId > 0)
             {
                 conditions.Append(" AND SectorId = @sectorId");
                 parameters.Add("@sectorId", filter.SectorId);
+            }
+
+            else
+            {
+                conditions.Append(" AND SectorId IN @eventSectors");
+                parameters.Add("eventSectors", new[] { _sectorIds.GBareru, _sectorIds.Dad });
             }
 
             if (filter.LocalId > 0)
@@ -1048,17 +1039,17 @@ namespace TeamOps.Services
                 .Distinct()
                 .ToList();
 
-            var ranges = replacement.Where(row => row.EventDateTime.Date == filter.Date.Date)
-                .GroupBy(row => (row.LineCode, row.MachineCode))
+            var ranges = replacement
+                .GroupBy(row => row.MachineId)
                 .ToDictionary(group => group.Key, group => (First: group.Min(row => row.EventDateTime), Last: group.Max(row => row.EventDateTime)));
-            var existingRanges = conn.Query<(string Line, string Machine, DateTime First, DateTime Last)>(
-                $"SELECT LineCode, MachineCode, MIN(EventDateTime), MAX(EventDateTime) FROM MachineEvents {conditions} GROUP BY LineCode, MachineCode;",
+            var existingRanges = conn.Query<(int Machine, DateTime First, DateTime Last)>(
+                $"SELECT MachineId, MIN(EventDateTime), MAX(EventDateTime) FROM MachineEvents {conditions} GROUP BY MachineId;",
                 parameters, tx);
             foreach (var range in existingRanges)
             {
-                if (!ranges.TryGetValue((NormalizeCodeForImport(range.Line), NormalizeCodeForImport(range.Machine)), out var incoming)
+                if (!ranges.TryGetValue(range.Machine, out var incoming)
                     || incoming.First > range.First || incoming.Last < range.Last)
-                    throw new InvalidOperationException($"Reimportacao cancelada: arquivo incompleto para {range.Line}/{range.Machine}.");
+                    throw new InvalidOperationException($"Reimportacao cancelada: arquivo incompleto para maquina {range.Machine}.");
             }
 
             var deletedEvents = conn.Execute(
@@ -1091,6 +1082,7 @@ namespace TeamOps.Services
 
         public sealed class ProductionImportOptions
         {
+            public int? SectorId { get; init; }
             public bool CleanExistingEvents { get; init; }
             public ProductionDashboardFilter? CleanupFilter { get; init; }
         }

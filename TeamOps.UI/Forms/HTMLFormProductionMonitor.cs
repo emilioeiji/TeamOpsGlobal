@@ -101,11 +101,11 @@ namespace TeamOps.UI.Forms
                         break;
 
                     case "production_import":
-                        _ = ImportAndRefreshAsync(ReadFilter(root));
+                        _ = ImportAndRefreshAsync(ReadImportFilter(root));
                         break;
 
                     case "production_reimport":
-                        _ = ImportAndRefreshAsync(ReadFilter(root), cleanExistingEvents: true);
+                        _ = ImportAndRefreshAsync(ReadImportFilter(root, clean: true), cleanExistingEvents: true);
                         break;
 
                     case "production_machine_detail":
@@ -474,13 +474,14 @@ namespace TeamOps.UI.Forms
             ClearOperatorDetailCache();
             try
             {
-                DemandProductionScope(PermissionActions.Edit, 0);
+                _authorization.DemandProductionImport(_currentUser.Id, filter.SectorId, Program.CurrentSession?.SelectedSectorId);
                 await _databaseOperationGate.WaitAsync();
                 ProductionImportResult result;
                 try
                 {
                     result = await Task.Run(() => _fileImporter.ImportLatest(new ProductionFileImporter.ProductionImportOptions
                     {
+                        SectorId = filter.SectorId,
                         CleanExistingEvents = cleanExistingEvents,
                         CleanupFilter = cleanExistingEvents ? filter : null
                     }));
@@ -895,6 +896,23 @@ namespace TeamOps.UI.Forms
             ).ToList();
         }
 
+        private ProductionDashboardFilter ReadImportFilter(JsonElement root, bool clean = false)
+        {
+            var filter = ReadFilter(root);
+            filter.SectorId = ReadInt(root, "sectorId", -1);
+            if (clean)
+            {
+                if (!DateTime.TryParseExact(ReadString(root, "date"), "yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date))
+                    throw new ArgumentException("Selecione uma data valida para reimportar.");
+                filter.Date = date;
+                filter.ShiftId = ReadInt(root, "shiftId", -1);
+                filter.LocalId = ReadInt(root, "localId", -1);
+                filter.MachineId = ReadInt(root, "machineId", -1);
+            }
+            return filter;
+        }
+
         private ProductionDashboardFilter ReadFilter(JsonElement root)
         {
             return new ProductionDashboardFilter
@@ -906,26 +924,6 @@ namespace TeamOps.UI.Forms
                 MachineId = ReadInt(root, "machineId", 0),
                 MachineCode = ReadString(root, "machineCode").Trim()
             };
-        }
-
-        private void DemandProductionScope(string action, int sectorId)
-        {
-            _authorization.DemandSectorOrAggregate(
-                _currentUser.Id,
-                ModuleCodes.Production,
-                action,
-                sectorId);
-
-            if (sectorId > 0)
-                return;
-
-            var authorized = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Production, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
-            using var conn = _factory.CreateOpenConnection();
-            var allActive = conn.Query<int>("SELECT Id FROM Sectors WHERE IsActive = 1;").ToHashSet();
-            if (!allActive.SetEquals(authorized))
-                throw new UnauthorizedAccessException(L(
-                    "Selecione um setor explicito para este escopo.",
-                    "この範囲ではセクターを明示的に選択してください。"));
         }
 
         private int[] GetViewSectorIds(int sectorId)

@@ -64,6 +64,7 @@ const I18N = {
         holidayWork: "Qtd. Shukkin",
         holidayWorkHours: "Horas Shukkin",
         overtimeSundayHint: "Zangyou + horas de domingo/shukkin",
+        sundayWorked: "Domingo trabalhado",
         topOvertime: "Top Zangyou projetado",
         topAbsences: "Top Ausentes",
         currentMonth: "Mes atual",
@@ -138,6 +139,7 @@ const I18N = {
         holidayWork: "Shukkin 日数",
         holidayWorkHours: "Shukkin 時間",
         overtimeSundayHint: "Zangyou + 日曜/Shukkin 時間",
+        sundayWorked: "日曜出勤",
         topOvertime: "Zangyou 予測上位",
         topAbsences: "欠勤・遅刻上位",
         currentMonth: "当月",
@@ -509,6 +511,7 @@ function renderRows(rows) {
                 </td>
                 <td>
                     <span class="percent-pill overtime-total-risk-${escapeHtmlAttr(row.totalOvertimeRiskLevel || "normal")}" title="${escapeHtmlAttr(t("overtimeSundayHint"))}">${escapeHtml(row.overtimePlusSundaysLabel || formatHours(row.domingoShukkinTotalHours))}</span>
+                    <small>Zangyou ${formatHours(row.normalWorkedHours)} + ${escapeHtml(t("sundayWorked"))} ${formatHours(row.additionalSundayHours)} + Shukkin ${formatHours(row.holidayWorkHours)}</small>
                     <small>${escapeHtml(t("holidayWork"))}: ${row.holidayWorkDays ?? 0} | ${escapeHtml(t("holidayWorkHours"))}: ${formatHours(row.holidayWorkHours)}</small>
                 </td>
                 <td>${escapeHtml(issueText || "-")}</td>

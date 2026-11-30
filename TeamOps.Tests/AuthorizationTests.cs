@@ -10,6 +10,27 @@ namespace TeamOps.Tests;
 public sealed class AuthorizationTests
 {
     [Fact]
+    public void ProductionImportRequiresExplicitAuthorizedSectorOrFullEditScope()
+    {
+        using var context = new DatabaseTestContext();
+        var restricted = CreateUser(context, "GL", "5552", "G-BARERU");
+        var all = CreateUser(context, "DIRECTOR", "5500");
+        var g = GetSectorId(context, "G-BARERU");
+        using var conn = context.Factory.CreateOpenConnection();
+        using var setup = conn.CreateCommand();
+        setup.CommandText = @"INSERT OR REPLACE INTO SectorModuleAvailability(SectorId,ModuleCode,IsEnabled)
+            SELECT Id,'production',1 FROM Sectors;
+            UPDATE ModulePermissions SET IsAllowed=1 WHERE ModuleCode='production' AND ActionCode='edit';";
+        setup.ExecuteNonQuery();
+        var authorization = new AuthorizationService(context.Factory);
+        authorization.DemandProductionImport(restricted, g, g);
+        authorization.DemandProductionImport(all, 0, null);
+        Assert.Throws<ArgumentException>(() => authorization.DemandProductionImport(all, -1, null));
+        Assert.Throws<UnauthorizedAccessException>(() => authorization.DemandProductionImport(restricted, 0, null));
+        Assert.Throws<UnauthorizedAccessException>(() => authorization.DemandProductionImport(restricted, GetSectorId(context, "DAD"), null));
+    }
+
+    [Fact]
     public void AssignedProfile_CanRequestAggregateScopeButCannotUseUnknownSector()
     {
         using var context = new DatabaseTestContext();

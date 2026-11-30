@@ -986,7 +986,7 @@ namespace TeamOps.Services
             return detail;
         }
 
-        private static string BuildShiftPeriodHint(string namePt, string nameJp)
+        internal static string BuildShiftPeriodHint(string namePt, string nameJp)
         {
             var normalizedPt = (namePt ?? string.Empty).Trim();
             var normalizedJp = (nameJp ?? string.Empty).Trim();

@@ -35,7 +35,7 @@ namespace TeamOps.Services
             _sectorIds = sectorIds;
         }
 
-        public void ImportIfConfigured(ProductionImportResult result)
+        public void ImportIfConfigured(ProductionImportResult result, int sectorId = 0)
         {
             var settings = LoadSettings();
             result.Ec2FilePath = settings.FilePath;
@@ -62,7 +62,7 @@ namespace TeamOps.Services
 
             try
             {
-                ImportFile(settings, result);
+                ImportFile(settings, result, sectorId);
             }
             catch (IOException ex)
             {
@@ -90,7 +90,7 @@ namespace TeamOps.Services
             }
         }
 
-        private void ImportFile(Ec2ImportSettings settings, ProductionImportResult result)
+        private void ImportFile(Ec2ImportSettings settings, ProductionImportResult result, int sectorId)
         {
             var totalWatch = Stopwatch.StartNew();
             var fileInfo = new FileInfo(settings.FilePath);
@@ -105,6 +105,7 @@ namespace TeamOps.Services
             var readWatch = Stopwatch.StartNew();
             var bytes = File.ReadAllBytes(settings.FilePath);
             var fileHash = Convert.ToHexString(SHA256.HashData(bytes));
+            if (sectorId > 0) fileHash += $":{sectorId}";
             using var conn = _factory.CreateOpenConnection();
 
             var existingImport = conn.QueryFirstOrDefault<Ec2ExistingImportRow>(
@@ -165,6 +166,7 @@ namespace TeamOps.Services
             var parsedRows = LooksLikeAdministratorDatSample(lines)
                 ? ParseAdministratorDatSampleRows(lines, fileInfo.LastWriteTime, settings, result)
                 : ParseRows(lines, fileInfo.LastWriteTime, settings, result);
+            if (sectorId > 0) parsedRows.RemoveAll(row => row.SectorId != sectorId);
             Record(result, "Ec2Parse", parseWatch);
             result.Ec2AreaCount = parsedRows
                 .Select(row => row.AreaLabel)
@@ -258,6 +260,8 @@ namespace TeamOps.Services
             foreach (var parsed in parsedRows)
             {
                 var lineCode = ResolveLineCode(parsed.AreaLabel, parsed.SectorId);
+                if (sectorId > 0 && _machineRepository.GetByMachineKey(conn, parsed.MachineCode, lineCode)?.SectorId is int owner && owner != sectorId)
+                    throw new InvalidOperationException($"Maquina {parsed.MachineCode} cadastrada em outro setor.");
                 var machine = _machineRepository.EnsureMachine(conn, parsed.MachineCode, lineCode, parsed.SectorId, parsed.LocalId);
 
                 var machineCode = NormalizeCode(parsed.MachineCode);
@@ -456,7 +460,7 @@ namespace TeamOps.Services
                     currentStates,
                     tx);
 
-                MarkMachinesMissingFromLatestSnapshot(conn, tx, importId, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                MarkMachinesMissingFromLatestSnapshot(conn, tx, importId, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), sectorId);
             }
 
             conn.Execute(
@@ -529,7 +533,7 @@ namespace TeamOps.Services
             System.Data.IDbConnection conn,
             System.Data.IDbTransaction? tx,
             long importId,
-            string importedAt)
+            string importedAt, int sectorId)
         {
             conn.Execute(
                 @"
@@ -550,6 +554,7 @@ namespace TeamOps.Services
                         LotNo = NULL,
                         ImportedAt = @importedAt
                     WHERE COALESCE(SourceType, 'Administrator') = 'Administrator'
+                      AND (@sectorId=0 OR SectorId=@sectorId)
                       AND NOT EXISTS (
                           SELECT 1
                           FROM Ec2MachineSnapshots s
@@ -559,6 +564,7 @@ namespace TeamOps.Services
                 new
                 {
                     importId,
+                    sectorId,
                     importedAt
                 },
                 tx);
@@ -1193,7 +1199,7 @@ namespace TeamOps.Services
                 : null;
         }
 
-        private int? ResolveSectorId(string areaLabel)
+        internal int? ResolveSectorId(string areaLabel)
         {
             var normalized = (areaLabel ?? string.Empty).Trim();
             if (normalized.Contains("DAD", StringComparison.OrdinalIgnoreCase)

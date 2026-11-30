@@ -251,7 +251,7 @@ function hydrateBoard(data) {
     setText("sumPairs", data.summary?.pairCount ?? 0);
 
     const rows = flattenBoardRows(data);
-    if (!rows.length) {
+    if (!rows.length && !getSelectedBoardRow()) {
         document.getElementById("selectedDetailHost").innerHTML = `<div class="detail-empty">Nenhum operador encontrado para este dia.</div>`;
         document.getElementById("dayOverviewHost").innerHTML = "";
         document.getElementById("areaTotalsHost").innerHTML = "";
@@ -259,8 +259,8 @@ function hydrateBoard(data) {
         return;
     }
 
-    if (!state.selectedOperatorCodigoFJ || !rows.some(row => row.codigoFJ === state.selectedOperatorCodigoFJ)) {
-        state.selectedOperatorCodigoFJ = rows[0].codigoFJ;
+    if (!getSelectedBoardRow() || !state.selectedOperatorCodigoFJ) {
+        state.selectedOperatorCodigoFJ = rows[0]?.codigoFJ || "";
     }
 
     renderDetail();
@@ -311,7 +311,9 @@ function refreshBoard() {
 
 function saveMonthPlan() {
     const month = getSelectedMonth();
-    const cells = Array.from(document.querySelectorAll(".plan-cell")).map(input => ({
+    const cells = Array.from(document.querySelectorAll(".plan-cell"))
+        .filter(input => input.value !== input.defaultValue || input.dataset.isHolidayWork !== input.dataset.originalHolidayWork)
+        .map(input => ({
         operatorCodigoFJ: input.dataset.op,
         day: Number(input.dataset.day || 0),
         assignmentCode: String(input.value || "").trim().toUpperCase(),
@@ -396,7 +398,7 @@ function renderPlanner(plan) {
             const cells = (operator.cells || []).map(cell => {
                 const value = escapeAttr(cell.assignmentCode || "");
                 const classes = buildPlanCellClasses(cell.assignmentCode || "", cell.status || "", cell.isHolidayWork);
-                return `<td class="day-cell"><input class="plan-cell ${classes}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
+                return `<td class="day-cell"><input class="plan-cell ${classes}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-original-holiday-work="${cell.isHolidayWork ? "true" : "false"}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
             }).join("");
 
             return `
@@ -1106,7 +1108,16 @@ function parseDateIso(value) {
 
 function getSelectedBoardRow() {
     const rows = flattenBoardRows(state.board);
-    return rows.find(row => row.codigoFJ === state.selectedOperatorCodigoFJ) || rows[0] || null;
+    const selected = state.selectedOperatorCodigoFJ;
+    if (!selected) return rows[0] || null;
+    const assigned = rows.find(row => row.codigoFJ === selected);
+    if (assigned) return assigned;
+    const sectorId = Number(document.getElementById("sectorPicker").value);
+    const shiftId = Number(document.getElementById("shiftPicker").value);
+    const operator = findOperatorMeta(selected);
+    if (operator && isOperatorVisibleInSector(operator, sectorId) && Number(operator.shiftId) === shiftId)
+        return { ...operator, countsTowardKousu: true };
+    return null;
 }
 
 function flattenBoardRows(board) {
@@ -1277,7 +1288,7 @@ function isSharedSupportSector(sectorId) {
 function isOperatorVisibleInSector(operator, sectorId) {
     const normalizedSectorId = Number(sectorId);
     const operatorSectorId = Number(operator?.sectorId || 0);
-    return operatorSectorId === normalizedSectorId
+    return operator?.linkedSectorIds?.includes(normalizedSectorId) || operatorSectorId === normalizedSectorId
         || (isSharedSupportSector(normalizedSectorId)
             && operatorSectorId === state.sharedSectorTopology.sharedSectorId);
 }
@@ -1285,6 +1296,7 @@ function isOperatorVisibleInSector(operator, sectorId) {
 function getAllowedLocalSectorIdsForOperator(operatorCodigoFJ, sectorId) {
     const normalizedSectorId = Number(sectorId);
     const operatorMeta = findOperatorMeta(operatorCodigoFJ);
+    if (operatorMeta?.linkedSectorIds?.includes(normalizedSectorId)) return [normalizedSectorId];
     if (state.sharedSectorTopology.isEnabled
         && (Number(operatorMeta?.sectorId || 0) === state.sharedSectorTopology.sharedSectorId
             || normalizedSectorId === state.sharedSectorTopology.sharedSectorId)) {

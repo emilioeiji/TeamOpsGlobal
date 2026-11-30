@@ -531,23 +531,7 @@ namespace TeamOps.UI.Services
                 .ToList();
 
             loadPresenceWatch.Start();
-            var presenceRows = conn.Query<OperatorPresenceReportPresenceRow>(
-                @"
-                    SELECT
-                        CodigoFJ AS OperatorCodigoFJ,
-                        date(Date) AS Day,
-                        MAX(Date) AS LastPresence
-                    FROM OperatorPresence
-                    WHERE CodigoFJ IN @OperatorCodes
-                      AND date(Date) BETWEEN date(@StartDate) AND date(@EndDate)
-                    GROUP BY CodigoFJ, date(Date);",
-                new
-                {
-                    OperatorCodes = operatorCodes,
-                    StartDate = startDate.ToString("yyyy-MM-dd"),
-                    EndDate = endDate.ToString("yyyy-MM-dd")
-                })
-                .ToList();
+            var presenceRows = ReadOperationalPresences(conn, operatorCodes, startDate, endDate);
             loadPresenceWatch.Stop();
 
             var todokeRows = conn.Query<OperatorManagerTodokeRow>(
@@ -908,22 +892,8 @@ namespace TeamOps.UI.Services
                 .GroupBy(item => item.Day)
                 .ToDictionary(group => group.Key, group => group.First());
 
-            var presentRows = conn.Query<OperatorManagerPresenceRow>(
-                @"
-                    SELECT
-                        date(Date) AS Day,
-                        MAX(Date) AS LastPresence
-                    FROM OperatorPresence
-                    WHERE CodigoFJ = @CodigoFJ
-                      AND date(Date) BETWEEN date(@StartDate) AND date(@EndDate)
-                    GROUP BY date(Date);",
-                new
-                {
-                    CodigoFJ = codigoFJ.Trim(),
-                    StartDate = startDate.ToString("yyyy-MM-dd"),
-                    EndDate = endDate.ToString("yyyy-MM-dd")
-                })
-                .ToDictionary(item => item.Day, item => item);
+            var presentRows = ReadOperationalPresences(conn, new[] { codigoFJ.Trim() }, startDate, endDate)
+                .ToDictionary(row => row.Day, row => new OperatorManagerPresenceRow { Day=row.Day, LastPresence=row.LastPresence });
 
             var todokeRows = conn.Query<OperatorManagerTodokeRow>(
                 @"
@@ -1185,6 +1155,27 @@ namespace TeamOps.UI.Services
             return "scheduled";
         }
 
+        private static IEnumerable<OperatorPresenceReportPresenceRow> ReadOperationalPresences(
+            System.Data.IDbConnection conn, string[] codes, DateTime startDate, DateTime endDate)
+        {
+            var events = conn.Query<(string Fj, DateTime Stamp, string Shift)>(@"SELECT p.CodigoFJ, p.Date,
+                    COALESCE(NULLIF(s.NamePt,''),s.NameJp,'') FROM OperatorPresence p
+                LEFT JOIN Shifts s ON s.Id=p.ShiftId
+                WHERE p.CodigoFJ IN @codes AND p.Date>=@startDate AND p.Date<@endExclusive",
+                new { codes, startDate, endExclusive=endDate.Date.AddDays(2) });
+            return events.GroupBy(item =>
+                {
+                    var day = item.Stamp.Date;
+                    if (OvertimeRuleCalculator.TryResolveShiftWindow(item.Shift, day.AddDays(-1), out var previous)
+                        && previous.ShiftKind == OvertimeShiftKind.Yakin && item.Stamp <= previous.ZangyouEnd)
+                        day = day.AddDays(-1);
+                    return (item.Fj, Day: day);
+                })
+                .Where(group => group.Key.Day >= startDate.Date && group.Key.Day <= endDate.Date)
+                .Select(group => new OperatorPresenceReportPresenceRow { OperatorCodigoFJ=group.Key.Fj,
+                    Day=group.Key.Day.ToString("yyyy-MM-dd"), LastPresence=group.Max(item => item.Stamp) });
+        }
+
         private OperatorManagerPresenceMetrics BuildPresenceMetrics(
             IEnumerable<OperatorManagerAttendanceDaySummary> attendanceDays,
             IReadOnlyDictionary<string, OperatorManagerPresenceRow> presences,
@@ -1208,8 +1199,8 @@ namespace TeamOps.UI.Services
             var lateDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.Late);
             var earlyLeaveDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.EarlyLeave);
             var pendingTodokeCount = todokes.Count(item => !item.Validated);
-            var absencesWithoutSunday = Math.Max(0, scheduledDays - effectivePresenceDays);
-            var absencesWithSunday = Math.Max(0, scheduledDaysWithSunday - effectivePresenceDaysWithSunday);
+            var absencesWithoutSunday = dayListWithoutSunday.Count(item => item.StatusKey == AttendanceStatusKeys.Falta);
+            var absencesWithSunday = faltaDays;
 
             var presencePercent = scheduledDays <= 0
                 ? 0
@@ -1260,6 +1251,7 @@ namespace TeamOps.UI.Services
             var workedSundays = 0;
             var holidayWorkDays = 0;
             var holidayWorkMinutes = 0d;
+            var projectedHolidayMinutes = 0d;
             var sundayWorkedDays = 0;
             var sundayWorkedMinutes = 0d;
 
@@ -1278,8 +1270,7 @@ namespace TeamOps.UI.Services
                 var countedAsSundayWorked = ResolveSundayWorked(
                     date,
                     daily.IsHolidayWork,
-                    hasHaidaiAssignment,
-                    presence != null,
+                    presence != null || movement?.MovementType is "early_leave" or "late",
                     statusKey,
                     out var sundayWorkedReason);
 
@@ -1300,7 +1291,7 @@ namespace TeamOps.UI.Services
                         projectedRemainingNormalMinutes += daily.NormalZangyouMinutes;
                     }
 
-                    LogDailyOvertimeAudit(op, date, daily, countedAsSundayWorked ? ToHours(HolidayWorkFixedMinutes) : 0d);
+                    LogDailyOvertimeAudit(op, date, daily, countedAsSundayWorked && !daily.IsHolidayWork ? ToHours(HolidayWorkFixedMinutes) : 0d);
                     if (daily.IsSunday)
                     {
                         LogSundayWorkedAudit(
@@ -1315,14 +1306,15 @@ namespace TeamOps.UI.Services
                     }
                 }
 
-                if (date >= currentMonthStart && date <= currentMonthEnd && countedAsSundayWorked)
+                if (date >= currentMonthStart && date <= currentMonthEnd && date <= today && countedAsSundayWorked)
                 {
                     workedSundays++;
                     sundayWorkedDays++;
-                    sundayWorkedMinutes += HolidayWorkFixedMinutes;
+                    if (!daily.IsHolidayWork) sundayWorkedMinutes += HolidayWorkFixedMinutes;
                 }
 
-                if (date >= currentMonthStart && date <= currentMonthEnd && daily.IsHolidayWork)
+                if (date > today && daily.IsHolidayWork) projectedHolidayMinutes += daily.ShukkinMinutes;
+                if (date >= currentMonthStart && date <= currentMonthEnd && date.Date <= today.Date && daily.IsHolidayWork && daily.ShukkinMinutes > 0)
                 {
                     holidayWorkDays++;
                     holidayWorkMinutes += daily.ShukkinMinutes;
@@ -1365,8 +1357,9 @@ namespace TeamOps.UI.Services
             var holidayWorkHours = ToHours(holidayWorkMinutes);
             var sundayWorkedHours = ToHours(sundayWorkedMinutes);
             var zangyouJikanHours = Math.Round(currentHours + holidayWorkHours, 1);
-            var domingoShukkinTotalHours = Math.Round(zangyouJikanHours + sundayWorkedHours, 1);
-            var projectedFinalHours = Math.Round(ToHours(realizedCurrentNormalMinutes + projectedRemainingNormalMinutes) + holidayWorkHours, 1);
+            var realizedNormalHours = ToHours(realizedCurrentNormalMinutes);
+            var domingoShukkinTotalHours = Math.Round(realizedNormalHours + holidayWorkHours + sundayWorkedHours, 1);
+            var projectedFinalHours = Math.Round(ToHours(realizedCurrentNormalMinutes + projectedRemainingNormalMinutes + projectedHolidayMinutes) + holidayWorkHours, 1);
             var diff = Math.Round(projectedFinalHours - 45d, 1);
             var risk = projectedFinalHours > 45d
                 ? "danger"
@@ -1393,7 +1386,7 @@ namespace TeamOps.UI.Services
                 CurrentMonthOvertimeHours: zangyouJikanHours,
                 PreviousMonthOvertimeHours: ToHours(previousMonthMinutes),
                 RealizedOvertimeHours: Math.Round(ToHours(realizedCurrentNormalMinutes) + holidayWorkHours, 1),
-                ProjectedRemainingOvertimeHours: ToHours(projectedRemainingNormalMinutes),
+                ProjectedRemainingOvertimeHours: ToHours(projectedRemainingNormalMinutes + projectedHolidayMinutes),
                 ProjectedFinalOvertimeHours: projectedFinalHours,
                 WorkedSundays: workedSundays,
                 HolidayWorkDays: holidayWorkDays,
@@ -1464,7 +1457,6 @@ namespace TeamOps.UI.Services
         private static bool ResolveSundayWorked(
             DateTime date,
             bool isHolidayWork,
-            bool hasHaidaiAssignment,
             bool hasPresence,
             string attendanceStatus,
             out string reason)
@@ -1483,15 +1475,10 @@ namespace TeamOps.UI.Services
 
             if (isHolidayWork)
             {
-                reason = "holiday_work";
+                reason = "explicit_shukkin";
                 return true;
             }
 
-            if (hasHaidaiAssignment)
-            {
-                reason = "haidai_assignment";
-                return true;
-            }
 
             if (hasPresence)
             {
@@ -2041,7 +2028,7 @@ namespace TeamOps.UI.Services
                 var area = !string.IsNullOrWhiteSpace(schedule?.AssignmentCode)
                     ? schedule.AssignmentCode
                     : movement?.AssignmentCode ?? string.Empty;
-                var countsAsScheduled = IsScheduledDay(schedule);
+                var countsAsScheduled = IsScheduledDay(schedule) || statusKey == AttendanceStatusKeys.Falta;
                 var countsTowardPresence = countsAsScheduled && statusKey != AttendanceStatusKeys.Falta
                     && statusKey != AttendanceStatusKeys.Late
                     && statusKey != AttendanceStatusKeys.EarlyLeave;
@@ -2066,7 +2053,8 @@ namespace TeamOps.UI.Services
             OperatorManagerTodokeRow? todoke,
             OperatorManagerMovementRow? movement)
         {
-            if (todoke?.MotiveId == 2)
+            if (todoke?.MotiveId == 2 || string.Equals(schedule?.AvailabilityStatus, "Falta", StringComparison.OrdinalIgnoreCase)
+                || schedule?.AssignmentCode?.Trim() == "欠" || string.Equals(schedule?.AssignmentCode, "Falta", StringComparison.OrdinalIgnoreCase))
             {
                 return AttendanceStatusKeys.Falta;
             }
@@ -2092,7 +2080,7 @@ namespace TeamOps.UI.Services
                 return AttendanceStatusKeys.Yukyu;
             }
 
-            if (string.Equals(schedule?.AvailabilityStatus, "Folga", StringComparison.OrdinalIgnoreCase))
+            if (IsOffDay(schedule))
             {
                 return AttendanceStatusKeys.Folga;
             }
@@ -2110,10 +2098,15 @@ namespace TeamOps.UI.Services
             return AttendanceStatusKeys.NoRecord;
         }
 
+        private static bool IsOffDay(OperatorManagerScheduleRow? schedule) =>
+            schedule?.IsHolidayWork != true &&
+            (string.Equals(schedule?.AvailabilityStatus, "Folga", StringComparison.OrdinalIgnoreCase)
+             || schedule?.AssignmentCode?.Trim().ToUpperInvariant() is "休" or "OFF" or "FOLGA" or "-");
+
         private static bool IsScheduledDay(OperatorManagerScheduleRow? schedule)
         {
             return schedule != null
-                && !string.Equals(schedule.AvailabilityStatus, "Folga", StringComparison.OrdinalIgnoreCase)
+                && !IsOffDay(schedule)
                 && (!string.IsNullOrWhiteSpace(schedule.AssignmentCode)
                     || schedule.LocalId > 0
                     || !string.IsNullOrWhiteSpace(schedule.AvailabilityStatus));

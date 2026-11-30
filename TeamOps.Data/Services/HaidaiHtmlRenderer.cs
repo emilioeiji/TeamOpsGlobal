@@ -124,15 +124,15 @@ body{padding:var(--gap);overflow:hidden}
 .locations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18em),1fr));gap:.4em;padding:.4em}
 .location{min-width:0;container-type:inline-size;padding:.48em;border:1px solid #bbd0dc;border-radius:.45em;background:white}
 .location-head{margin-bottom:.35em;color:var(--blue)}.location-head strong{font-size:clamp(18px,1.28vw,54px);line-height:1.12}
-.operator-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.4em),1fr));gap:.3em}
+.operator-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:.3em}
 .operator{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.45em;padding:.35em .4em;border:1px solid #d4e0e6;border-radius:.4em;background:#f6fafc}
 .operator.trainee{background:#fff4d7;border-color:#e9c56e}.operator.leader{background:#e6f3f5;border-color:#9bc6cf}
 .photo{width:2.45em;height:2.45em;border-radius:50%;object-fit:cover;background:#dce6eb}
-.operator-name{font-size:clamp(16px,1.15vw,49px);font-weight:850;line-height:1.12;overflow-wrap:anywhere}
+.operator-name{font-size:clamp(16px,1.15vw,49px);font-weight:850;line-height:1.12;overflow-wrap:normal;word-break:normal}
 .sparse .operator-name{font-size:clamp(18px,min(7.5cqw,1.75vw),68px)}
 .light-turn .sparse .operator-name{font-size:clamp(22px,min(10cqw,2.6vw),100px)}
 .light-turn .sparse .operator{padding:.5em}
-.light-turn .sparse .photo{width:3.2em;height:3.2em}
+.light-turn .sparse .photo{width:2.45em;height:2.45em}
 .operator-note{margin-top:.15em;font-size:.76em;font-weight:650;color:var(--muted);overflow-wrap:anywhere}
 .location-empty{padding:.42em .55em;border-radius:.3em;background:#fff0cd;color:#784900;font-size:1em;font-weight:750}
 .inactive-areas{display:flex;flex-wrap:wrap;gap:.15em .75em;padding:.32em .55em;background:var(--soft);color:var(--muted);border-radius:.35em;max-height:5em;overflow:auto;overflow-wrap:anywhere;font-size:.88em}
@@ -213,7 +213,8 @@ body{padding:var(--gap);overflow:hidden}
   const rebuild = () => {
     const width = host.clientWidth;
     const unit = parseFloat(getComputedStyle(document.querySelector('.content')).fontSize);
-    const columns = Math.max(1, Math.min(4, cards.length + 1, Math.floor(width / (unit * 22))));
+    const columns = Math.max(1, Math.min(4, cards.length + 1, Math.floor(width / (unit * 26))));
+    control.hidden = false;
     host.replaceChildren();
     pages = [];
     const addPage = () => {
@@ -227,7 +228,8 @@ body{padding:var(--gap);overflow:hidden}
     };
 
     let page = addPage();
-    for (const card of cards) {
+    for (const source of cards) {
+      const card = source.cloneNode(true);
       const locations = Number(card.dataset.locations || 0);
       const operators = Number(card.dataset.operators || 0);
       const span = Math.min(columns, cards.length === 1 ? columns : Math.max(1, locations, Math.ceil(operators / 8)));
@@ -238,6 +240,37 @@ body{padding:var(--gap);overflow:hidden}
         page.hidden = true;
         page = addPage();
         page.appendChild(card);
+      }
+      if (page.scrollHeight <= page.clientHeight + 1) continue;
+
+      // Repeat the area and station headers wherever their operators continue.
+      const stations = [...card.querySelectorAll('.location')];
+      const locationsHost = card.querySelector('.locations');
+      if (!locationsHost) continue;
+      locationsHost.replaceChildren();
+      let fragment = card;
+      for (const station of stations) {
+        const entries = [...station.querySelector('.operator-grid').children];
+        const makeStation = () => {
+          const copy = station.cloneNode(true);
+          copy.querySelector('.operator-grid').replaceChildren();
+          fragment.querySelector('.locations').append(copy);
+          return copy;
+        };
+        let copy = makeStation();
+        for (const entry of entries) {
+          copy.querySelector('.operator-grid').append(entry);
+          if (page.scrollHeight <= page.clientHeight + 1) continue;
+          entry.remove();
+          if (!copy.querySelector('.operator-grid').childElementCount) copy.remove();
+          page.hidden = true;
+          page = addPage();
+          fragment = card.cloneNode(true);
+          fragment.querySelector('.locations').replaceChildren();
+          page.append(fragment);
+          copy = makeStation();
+          copy.querySelector('.operator-grid').append(entry);
+        }
       }
     }
     control.hidden = pages.length <= 1;

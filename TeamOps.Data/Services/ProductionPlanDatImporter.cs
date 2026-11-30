@@ -32,13 +32,13 @@ namespace TeamOps.Services
             IDbTransaction tx,
             string eventsDirectory,
             string sourceDatDirectory,
-            ProductionImportResult result)
+            ProductionImportResult result, Func<string, bool>? includesArea = null)
         {
             var files = EnumerateCandidateFiles(eventsDirectory, sourceDatDirectory);
             foreach (var filePath in files)
             {
                 result.PlanFilesRead++;
-                ImportSingleFile(conn, tx, filePath, result);
+                ImportSingleFile(conn, tx, filePath, result, includesArea);
             }
         }
 
@@ -63,7 +63,7 @@ namespace TeamOps.Services
                 .ToList();
         }
 
-        private static void ImportSingleFile(IDbConnection conn, IDbTransaction tx, string filePath, ProductionImportResult result)
+        private static void ImportSingleFile(IDbConnection conn, IDbTransaction tx, string filePath, ProductionImportResult result, Func<string, bool>? includesArea)
         {
             var rows = ReadTabularLines(filePath);
             if (rows.Count == 0)
@@ -75,11 +75,7 @@ namespace TeamOps.Services
 
             var exportedAt = ExtractTimestamp(rows, ExportTimestampLabels);
             var lastUpdatedAt = ExtractTimestamp(rows, LastUpdatedLabels);
-            var snapshotId = EnsureSnapshot(conn, tx, filePath, exportedAt, lastUpdatedAt);
-            if (snapshotId <= 0)
-            {
-                return;
-            }
+            int? snapshotId = null;
 
             string currentArea = string.Empty;
             Dictionary<string, int>? headerMap = null;
@@ -99,7 +95,7 @@ namespace TeamOps.Services
                     continue;
                 }
 
-                if (string.IsNullOrWhiteSpace(currentArea) || headerMap == null)
+                if (string.IsNullOrWhiteSpace(currentArea) || headerMap == null || includesArea?.Invoke(currentArea) == false)
                 {
                     continue;
                 }
@@ -109,6 +105,7 @@ namespace TeamOps.Services
                     continue;
                 }
 
+                snapshotId ??= EnsureSnapshot(conn, tx, filePath, exportedAt, lastUpdatedAt);
                 var affected = conn.Execute(
                     @"
                         INSERT OR IGNORE INTO ProductionPlanRows

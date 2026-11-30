@@ -529,7 +529,7 @@ function buildFilterPayload() {
     return {
         date: document.getElementById("datePicker").value,
         shiftId: Number(document.getElementById("shiftPicker").value || 0),
-        sectorId: Number(document.getElementById("sectorPicker").value || 0),
+        sectorId: Number(document.getElementById("sectorPicker").value || -1),
         localId: Number(document.getElementById("localPicker").value || 0),
         machineId,
         machineCode: selectedMachine?.machineCode || ""

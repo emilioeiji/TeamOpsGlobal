@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\TeamOps.UI\Services\OperatorManagerReportService.cs" Link="OperatorManagerReportService.cs" />
     <Compile Include="..\TeamOps.UI\Services\AdminUpdateCommand.cs" Link="AdminUpdateCommand.cs" />
     <Compile Include="..\TeamOps.UI\Services\PrClOperatorWorksheet.cs" Link="PrClOperatorWorksheet.cs" />
     <None Include="..\TeamOps.UI\Templates\Modelo*.xlsx" Link="Templates\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
