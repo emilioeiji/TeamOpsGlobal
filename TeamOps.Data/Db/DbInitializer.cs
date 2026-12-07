@@ -144,7 +144,8 @@ namespace TeamOps.Data.Db
             new(14, "Operator management permission", "TeamOps.Data.Migrations.V2_0014_OperatorManagementPermission.sql"),
             new(15, "Sector module availability", "TeamOps.Data.Migrations.V2_0015_SectorModuleAvailability.sql"),
             new(16, "Individual administrative access", "TeamOps.Data.Migrations.V2_0016_IndividualAdministrativeAccess.sql"),
-            new(17, "Processed production event files", "TeamOps.Data.Migrations.V2_0017_ProductionEventFiles.sql")
+            new(17, "Processed production event files", "TeamOps.Data.Migrations.V2_0017_ProductionEventFiles.sql"),
+            new(18, "APL-DH lots", "TeamOps.Data.Migrations.V2_0018_AplDh.sql")
         ];
 
         private static void DemandCleanOrVersionedDatabase(SqliteConnection conn)

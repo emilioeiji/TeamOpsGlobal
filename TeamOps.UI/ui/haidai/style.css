@@ -926,3 +926,33 @@ code {
         grid-template-columns: 1fr;
     }
 }
+
+.header-bar,.toolbar-card,.planner-card,.summary-card {padding:10px 14px}
+.header-copy p,.hint-card {display:none}
+.toolbar-card,.toolbar-actions,.toolbar-grid,.timeline {display:flex;flex-wrap:wrap;align-items:end;gap:8px}
+.toolbar-grid {flex:1 1 auto}
+.toolbar-grid .field {flex:1 1 105px;min-width:0}
+.toolbar-grid input,.toolbar-grid select,.toolbar-actions .btn,dialog button,dialog select {height:38px;padding:6px 9px;font-size:14px}
+.toolbar-actions {margin:0}
+.plan-cell.external {background:#deecfb;color:#0f4376;min-width:11em}
+[data-relief] {cursor:pointer}
+.timeline {list-style:none;padding:0}
+.timeline li {border-left:3px solid var(--blue);padding:6px;background:var(--blue-soft)}
+dialog {border:1px solid var(--border);border-radius:14px;color:var(--text)}
+dialog::backdrop {background:#13223866}
+#lineLeaders:empty {display:none}
+
+.header-copy .eyebrow {display:none}
+.header-copy h1 {font-size:24px;margin:0}
+.header-meta .meta-pill {padding:5px 12px}
+.page-shell {padding:12px;gap:10px}
+.toolbar-grid .field:first-child {flex-basis:175px}
+.toolbar-grid .field:nth-child(2),.toolbar-grid .field:last-child {flex-basis:75px}
+.toolbar-grid .field:nth-child(5) {flex-basis:165px}
+.toolbar-grid .field > * {min-width:0}
+@media (min-width:1260px) {
+    .toolbar-card,.toolbar-grid,.toolbar-actions {flex-wrap:nowrap;flex-direction:row}
+    .toolbar-grid {flex:1 1 0}
+    .toolbar-actions {flex:0 0 auto}
+    .toolbar-actions .btn {font-size:clamp(12px,.82vw,16px);white-space:nowrap}
+}

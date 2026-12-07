@@ -1,3 +1,4 @@
+using TeamOps.Core.Common;
 using Dapper;
 using TeamOps.UI.Services;
 using Xunit;
@@ -42,6 +43,20 @@ public sealed class ReliefAndAttendanceTests
             var board = service.GetBoard(new DateTime(2026, 11, day), 2, sector, [sector]);
             Assert.Single(board.Groups.SelectMany(group => group.Rows), row => row.CodigoFJ == "R");
         }
+        var scope = new[] { home, dad };
+        var external = service.GetMonthlyPlan(2026, 11, 2, home, scope).Groups.SelectMany(g => g.Operators)
+            .Single(o => o.CodigoFJ == "R").Cells.Single(c => c.Day == 29);
+        Assert.Equal(dad, external.SourceSectorId);
+        var local = conn.QuerySingle<int>("SELECT Id FROM Locals WHERE ShortCode='PG' AND SectorId=@home", new { home });
+        var transfer = new HaidaiMonthlySaveRequest(2026,11,2,home,[new("R",29,"PG",false,local,external.Revision)]);
+        Assert.Throws<UnauthorizedAccessException>(() => service.SaveMonthlyPlan(transfer,[home]));
+        service.SaveMonthlyPlan(transfer,scope);
+        Assert.Throws<InvalidOperationException>(() => service.SaveMonthlyPlan(transfer,scope));
+        Assert.Equal(home,conn.QuerySingle<int>("SELECT SectorId FROM HaidaiAssignments WHERE OperatorCodigoFJ='R' AND ScheduleDate='2026-11-29'"));
+        var target = conn.QuerySingle<int>("SELECT Id FROM Locals WHERE ShortCode='PD' AND SectorId=@dad", new { dad });
+        var revision = service.GetMonthlyPlan(2026,11,2,home,scope).Groups.SelectMany(g => g.Operators)
+            .Single(o => o.CodigoFJ == "R").Cells.Single(c => c.Day == 29).Revision;
+        service.SaveMonthlyPlan(new(2026,11,2,home,[new("R",29,"PD",false,target,revision)]),scope);
         conn.Execute("""
             INSERT INTO HaidaiAreas(SectorId,Code,NamePt,NameJp,SortOrder,IsActive)
             VALUES(@dad,'EC','G-ECII','EC',1,1),(@dad,'B','Area B','B',2,1),(@dad,'C','Area C','C',3,1);
@@ -112,6 +127,15 @@ public sealed class ReliefAndAttendanceTests
         conn.Execute("UPDATE HaidaiAssignments SET IsHolidayWork=1 WHERE OperatorCodigoFJ='S'");
         var shukkin = Report().Rows.Single(r => r.CodigoFJ == "S");
         Assert.Equal((1, 11d, 11d), (shukkin.HolidayWorkDays, shukkin.HolidayWorkHours, shukkin.DomingoShukkinTotalHours));
+        conn.Execute("""
+            INSERT INTO HaidaiMovements(ScheduleDate,ShiftId,SectorId,OperatorCodigoFJ,MovementType,EventTime,CreatedByCodigoFJ)
+            VALUES ('2026-11-16',2,@sector,'F','late','21:30','S'),
+                   ('2026-11-17',2,@sector,'F','early_leave','06:35','S');
+            """, new { sector });
+        var timed = Report().Rows.Single(r => r.CodigoFJ == "F");
+        Assert.Equal(180, timed.PartialMinutes);
+        Assert.Equal(2, timed.PresentDays);
+        Assert.Equal(AttendanceMinutes.Percent(timed.ExpectedMinutes/2 - 180, timed.ExpectedMinutes), timed.PresencePercentWithSunday);
         conn.Execute("DELETE FROM HaidaiAssignments WHERE OperatorCodigoFJ='F'");
         var pendingOnly = Report().Rows.Single(row => row.CodigoFJ == "F");
         Assert.Equal((1, 1, 0, 1, 0d), (pendingOnly.PendingTodokeCount, pendingOnly.AbsencesWithSunday,

@@ -261,7 +261,12 @@ namespace TeamOps.UI.Forms
             }
 
             _authorization.Demand(_user.Id, ModuleCodes.FollowUp, PermissionActions.Create, msg.sectorId);
-            var selectedOperator = _operatorRepo.GetAll()
+            var candidates = _operatorRepo.GetAll().ToList();
+            if (!string.IsNullOrWhiteSpace(msg.witnessCodigoFJ) && !candidates.Any(item =>
+                item.Status && item.SectorId == msg.sectorId && item.ShiftId == msg.shiftId &&
+                string.Equals(item.CodigoFJ, msg.witnessCodigoFJ.Trim(), StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException(L("Testemunha indisponível para este setor e turno.", "この部署とシフトでは立会者を選択できません。"));
+            var selectedOperator = candidates
                 .FirstOrDefault(item => string.Equals(
                     item.CodigoFJ,
                     msg.operatorCodigoFJ.Trim(),

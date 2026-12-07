@@ -159,7 +159,7 @@ public sealed class DashboardSectorAccessTests
         new DbInitializer(db.Settings).EnsureCreated();
         using var verify = db.Factory.CreateOpenConnection();
         Assert.Equal("Existing customized sector", verify.ExecuteScalar<string>("SELECT NamePt FROM Sectors WHERE Id=@dad;", new { dad }));
-        Assert.Equal(17, verify.ExecuteScalar<int>("SELECT MAX(Version) FROM SchemaMigrations;"));
+        Assert.Equal(18, verify.ExecuteScalar<int>("SELECT MAX(Version) FROM SchemaMigrations;"));
         Assert.Contains(dad, new SectorModuleAvailabilityService(db.Factory).Filter(ModuleCodes.Production, [dad]));
     }
 

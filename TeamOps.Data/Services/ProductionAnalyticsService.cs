@@ -52,8 +52,7 @@ namespace TeamOps.Services
             long buildAreasMs = 0;
 
             using var conn = _factory.CreateOpenConnection();
-            var haidaiService = new HaidaiModuleService(_factory);
-            haidaiService.RefreshSectorTopology();
+
 
             var shifts = Measure(() => conn.Query<ShiftLookupRow>(
                 @"
@@ -68,7 +67,7 @@ namespace TeamOps.Services
                 ?? throw new InvalidOperationException("Turno nao encontrado para o monitor de producao.");
 
             var selectedShiftName = BuildShiftPeriodHint(shift.NamePt, shift.NameJp);
-            var operationalDate = ResolveOperationalDate(filter.Date, selectedShiftName);
+            var operationalDate = filter.ManagementDayOnly ? filter.Date.Date : ResolveOperationalDate(filter.Date, selectedShiftName);
             var period = GetShiftPeriod(operationalDate, selectedShiftName);
             var dashboard = new ProductionDashboardDto
             {
@@ -97,6 +96,13 @@ namespace TeamOps.Services
                       AND (@restrictSectors = 0 OR m.SectorId IN @authorizedSectorIds)
                       AND (@localId <= 0 OR m.LocalId = @localId)
                       AND (@machineId <= 0 OR m.Id = @machineId)
+                      AND (@lineCode = '' OR m.LineCode=@lineCode COLLATE NOCASE)
+                      AND ((@operatorCode='' AND @groupId<=0) OR EXISTS (
+                          SELECT 1 FROM HaidaiAssignments h JOIN Operators op ON op.CodigoFJ=h.OperatorCodigoFJ
+                          WHERE h.ScheduleDate=@day AND h.ShiftId=@shiftId AND h.SectorId=m.SectorId
+                          AND h.LocalId=m.LocalId AND h.IsLineupActive=1
+                          AND (@operatorCode='' OR h.OperatorCodigoFJ=@operatorCode)
+                          AND (@groupId<=0 OR op.GroupId=@groupId)))
                     ORDER BY
                         COALESCE(s.NamePt, ''),
                         COALESCE(l.NamePt, ''),
@@ -109,7 +115,9 @@ namespace TeamOps.Services
                         restrictSectors = filter.AuthorizedSectorIds != null,
                         authorizedSectorIds = filter.AuthorizedSectorIds ?? [],
                         localId = filter.LocalId,
-                        machineId = filter.MachineId
+                        machineId = filter.MachineId, lineCode = filter.LineCode,
+                        operatorCode = filter.OperatorCode, groupId = filter.GroupId,
+                        day = operationalDate.ToString("yyyy-MM-dd"), shiftId = filter.ShiftId
                     }).ToList(), out queryMachinesMs);
 
             if (machines.Count == 0)
@@ -129,7 +137,8 @@ namespace TeamOps.Services
             }
 
             var machineIds = machines.Select(machine => machine.Id).ToArray();
-            var historyStartDate = operationalDate.AddDays(-(HistoryDays - 1));
+            var historyDays = filter.ManagementDayOnly ? 1 : HistoryDays;
+            var historyStartDate = operationalDate.AddDays(-(historyDays - 1));
             var rangeStart = historyStartDate.AddDays(-1);
             var rangeEnd = operationalDate.AddDays(2);
 
@@ -178,27 +187,6 @@ namespace TeamOps.Services
                 .GroupBy(row => row.MachineId)
                 .ToDictionary(group => group.Key, group => group.OrderBy(item => item.EventDateTime).ToList());
 
-            var scheduleCurrentRows = Measure(() => conn.Query<ScheduleRow>(
-                @"
-                    SELECT
-                        ha.ScheduleDate,
-                        ha.LocalId,
-                        COALESCE(ha.OperatorCodigoFJ, '') AS OperatorCodigoFJ,
-                        COALESCE(op.NameRomanji, ha.OperatorCodigoFJ) AS OperatorNamePt,
-                        COALESCE(NULLIF(op.NameNihongo, ''), op.NameRomanji, ha.OperatorCodigoFJ) AS OperatorNameJp
-                    FROM HaidaiAssignments ha
-                    LEFT JOIN Operators op ON op.CodigoFJ = ha.OperatorCodigoFJ
-                    WHERE date(ha.ScheduleDate) = date(@scheduleDate)
-                      AND ha.ShiftId = @shiftId
-                      AND COALESCE(ha.IsLineupActive, 1) = 1
-                      AND COALESCE(ha.LocalId, 0) > 0;",
-                new
-                {
-                    scheduleDate = operationalDate.ToString("yyyy-MM-dd"),
-                    shiftId = filter.ShiftId
-                }
-            ).ToList(), out _);
-
             var scheduleHistoryRows = Measure(() => conn.Query<ScheduleRow>(
                 @"
                     SELECT
@@ -221,6 +209,7 @@ namespace TeamOps.Services
                 }
             ).ToList(), out _);
 
+            var scheduleCurrentRows = scheduleHistoryRows.Where(row => row.ScheduleDate.Date == operationalDate.Date).ToList();
             var scheduleOperatorCodes = scheduleHistoryRows
                 .Select(row => row.OperatorCodigoFJ)
                 .Where(code => !string.IsNullOrWhiteSpace(code))
@@ -313,6 +302,14 @@ namespace TeamOps.Services
                 statusDefinitions,
                 period), out buildMachinesMs);
 
+            if (!string.IsNullOrWhiteSpace(filter.PartCode))
+            {
+                var matching = machineSummaries.Where(m => m.PartCode.Contains(filter.PartCode, StringComparison.OrdinalIgnoreCase)
+                    || m.Ec2PartCode.Contains(filter.PartCode, StringComparison.OrdinalIgnoreCase)
+                    || m.RecipeName.Contains(filter.PartCode, StringComparison.OrdinalIgnoreCase)).Select(m => m.MachineId).ToHashSet();
+                machines.RemoveAll(m => !matching.Contains(m.Id));
+                machineSummaries = machineSummaries.Where(m => matching.Contains(m.MachineId)).ToList();
+            }
             dashboard.Machines.AddRange(machineSummaries);
 
             var aggregate = Summarize(machineSummaries, "dashboard");
@@ -420,7 +417,7 @@ namespace TeamOps.Services
                 });
             }
 
-            for (var offset = HistoryDays - 1; offset >= 0; offset--)
+            for (var offset = historyDays - 1; offset >= 0; offset--)
             {
                 var day = operationalDate.AddDays(-offset);
                 foreach (var shiftItem in shifts)
@@ -468,7 +465,7 @@ namespace TeamOps.Services
                     LocalNameJp = area.LocalNameJp
                 };
 
-                for (var offset = HistoryDays - 1; offset >= 0; offset--)
+                for (var offset = historyDays - 1; offset >= 0; offset--)
                 {
                     var day = operationalDate.AddDays(-offset);
                     var dayPeriod = ResolveEffectivePeriod(
@@ -584,7 +581,9 @@ namespace TeamOps.Services
                     // When an area is worked by a pair, both operators carry the same
                     // production history for that area/day because the final result depends
                     // on the full flow executed by the duo, not on splitting machine time.
-                    accumulator.EstimatedRunningMinutes += areaRunningMinutes * coverageRatio;
+                    // A management sum must not credit the same machine minutes twice.
+                    var allocation = filter.ManagementDayOnly ? 1d / operators.Count : 1d;
+                    accumulator.EstimatedRunningMinutes += areaRunningMinutes * coverageRatio * allocation;
                     if (localMachineCountByLocal.TryGetValue(scheduleGroup.Key.LocalId, out var localMachineCount))
                     {
                         accumulator.EligibleMinutes += effectiveMinutes * localMachineCount;

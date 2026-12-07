@@ -41,7 +41,7 @@ public static class HaidaiHtmlRenderer
         string L(string pt, string jp) => japanese ? jp : pt;
         var allRows = board.Groups.SelectMany(group => group.Rows).ToList();
         var leaders = allRows
-            .Where(row => row.IsLeader && row.ExceptionMotiveId is not (1 or 2))
+            .Where(row => row.IsLeader && row.IsLineupActive && row.LocalId.HasValue && row.ExceptionMotiveId is not (1 or 2))
             .OrderBy(row => LeaderRank(row.ProfileCode))
             .ThenBy(row => row.GroupName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
@@ -63,8 +63,10 @@ public static class HaidaiHtmlRenderer
         var inactiveMarkup = inactiveAreas.Length == 0 ? "" :
             $"<aside class=\"inactive-areas\"><strong>{L("Sem locais ativos", "有効な作業場所なし")}</strong><span>{string.Join(" · ", inactiveAreas)}</span></aside>";
         var leadersMarkup = leaders.Count == 0
-            ? $"<div class=\"empty-compact\">{L("Nenhum líder presente", "出勤中のリーダーなし")}</div>"
+            ? $"<div class=\"empty-compact\">{L("Nenhum líder escalado", "配置リーダーなし")}</div>"
             : string.Join(Environment.NewLine, leaders.Select(row => BuildLeader(row, japanese)));
+        if (board.LineLeaders.Count > 0)
+            leadersMarkup += $"<strong>{L("GLs da linha", "ラインGL")}</strong><div>{E(string.Join(" · ", board.LineLeaders))}</div>";
         var trainingMarkup = trainees.Count == 0
             ? $"<div class=\"empty-compact\">{L("Sem treinamento neste turno", "このシフトの研修なし")}</div>"
             : string.Join(Environment.NewLine, trainees.Select(row => BuildTraining(row, japanese)));
@@ -163,7 +165,7 @@ body{padding:var(--gap);overflow:hidden}
 <body>
 <main class="tv{{{(board.Summary.AssignedCount <= 8 ? " light-turn" : "")}}}">
  <header class="top"><div><span class="eyebrow">Haidai</span><h1>{{{E(sectorName)}}} — {{{E(shiftName)}}}</h1></div><div class="meta"><div class="meta-item"><span>{{{L("Data operacional", "稼働日")}}}</span><time datetime="{{{E(board.DateIso)}}}">{{{E(date)}}}</time></div><nav>{{{navigation}}}</nav></div></header>
- <section class="content"><section class="area-panel"><div id="pages" class="pages"><div id="areaSource" class="area-page active">{{{areasMarkup}}}</div></div>{{{inactiveMarkup}}}</section><aside class="side"><section class="side-card metrics">{{{Metric(L("Escalados", "配置済"), board.Summary.AssignedCount)}}}{{{Metric(L("Áreas", "エリア"), board.Areas.Count)}}}{{{Metric(L("Treino", "研修"), trainees.Count)}}}{{{Metric(L("Faltas", "欠勤"), board.Summary.FaltaCount)}}}{{{Metric(L("Yukyu", "有休"), board.Summary.YukyuCount)}}}{{{Metric(L("Duplas", "ペア"), board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">{{{L("Liderança presente", "出勤中のリーダー")}}}</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
+ <section class="content"><section class="area-panel"><div id="pages" class="pages"><div id="areaSource" class="area-page active">{{{areasMarkup}}}</div></div>{{{inactiveMarkup}}}</section><aside class="side"><section class="side-card metrics">{{{Metric(L("Escalados", "配置済"), board.Summary.AssignedCount)}}}{{{Metric(L("Áreas", "エリア"), board.Areas.Count)}}}{{{Metric(L("Treino", "研修"), trainees.Count)}}}{{{Metric(L("Faltas", "欠勤"), board.Summary.FaltaCount)}}}{{{Metric(L("Yukyu", "有休"), board.Summary.YukyuCount)}}}{{{Metric(L("Duplas", "ペア"), board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">{{{L("Liderança escalada", "配置リーダー")}}}</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
  <footer class="training"><div class="training-list"><strong class="panel-title">{{{L("Treinamentos", "研修")}}}</strong>{{{trainingMarkup}}}</div><div id="pageControl" class="page-control" hidden><button id="previous" type="button" aria-label="{{{L("Página anterior", "前のページ")}}}">‹</button><span id="pageLabel">1/1</span><button id="next" type="button" aria-label="{{{L("Próxima página", "次のページ")}}}">›</button><button id="rotation" type="button" aria-pressed="false">{{{L("Pausar", "一時停止")}}}</button></div></footer>
 </main>
 {{{navigationScript}}}
@@ -359,8 +361,9 @@ body{padding:var(--gap);overflow:hidden}
         _ => 5
     };
 
-    private static string PhotoDataUri(string assetRoot, string codigoFJ)
+    public static string PhotoDataUri(string assetRoot, string codigoFJ)
     {
+        if (Path.GetFileName(codigoFJ) != codigoFJ) throw new ArgumentException(nameof(codigoFJ));
         var operatorsRoot = Path.Combine(assetRoot, "operators");
         foreach (var extension in new[] { ".png", ".jpg", ".jpeg", ".webp" })
         {

@@ -28,27 +28,13 @@
             </div>
 
             <div class="filter-bar">
-                <div class="shift-group" aria-label="Filtro por turno">
-                    <label class="shift-option">
-                        <input type="radio" name="shiftFilter" value="0" checked>
-                        <span class="icon icon-all"></span>
-                        <span>Todos</span>
+                <label class="filter-field">Turno / シフト<select id="shiftFilter"><option value="0">Todos / 全て</option></select></label>
+                <div class="filter-fields" style="display:flex;flex-wrap:wrap">
+                    <label class="filter-field">Situação / 状態
+                        <select id="reviewState"><option value="pending">Pendentes / 未確認</option><option value="done">Conferidos / 確認済</option><option value="all">Todos / すべて</option></select>
                     </label>
-
-                    <label class="shift-option">
-                        <input type="radio" name="shiftFilter" value="1">
-                        <span class="icon icon-day"></span>
-                        <span>Dia</span>
-                    </label>
-
-                    <label class="shift-option">
-                        <input type="radio" name="shiftFilter" value="2">
-                        <span class="icon icon-night"></span>
-                        <span>Noite</span>
-                    </label>
-                </div>
-
-                <div class="filter-fields">
+                    <label class="filter-field">Setor / 部署<select id="sectorFilter"></select></label>
+                    <label class="filter-field">Motivo / 理由<select id="reasonFilter"></select></label>
                     <div class="filter-field">
                         <label for="startDate">Período Inicial</label>
                         <input id="startDate" class="input" type="date">

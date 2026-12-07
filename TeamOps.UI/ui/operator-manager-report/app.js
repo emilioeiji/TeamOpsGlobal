@@ -700,7 +700,7 @@ function localizedName(name, nameJp) {
 
 function formatPercent(value) {
     const number = Number(value || 0);
-    return `${number.toFixed(1)}%`;
+    return `${number.toFixed(2)}%`;
 }
 
 function formatNumber(value) {

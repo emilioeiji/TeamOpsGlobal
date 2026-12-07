@@ -118,7 +118,7 @@
             </article>
         </section>
 
-        <section id="notice" class="notice hidden"></section>
+        <div id="lineLeaders"></div><section id="notice" class="notice hidden"></section>
 
         <section class="planner-card">
             <div class="planner-head">
@@ -127,7 +127,7 @@
                     <p id="plannerMeta">Preencha o mes inteiro e clique em uma celula para abrir o ajuste diario abaixo.</p>
                 </div>
                 <div class="planner-legend">
-                    <span class="legend-chip">Branco: escala normal</span>
+                    <span class="legend-chip">Relief · F2</span>
                     <span class="legend-chip legend-off">休: folga</span>
                     <span class="legend-chip legend-trainee">#: aprendiz</span>
                 </div>
@@ -159,8 +159,19 @@
             </div>
             <div id="areaTotalsHost" class="area-totals-host"></div>
         </section>
+        <section id="movementLog" class="detail-card" hidden></section>
     </main>
 
+    <dialog id="sectorDialog"><form method="dialog">
+        <h3>Alterações não salvas / 未保存の変更</h3>
+        <button value="save">Salvar e trocar / 保存して変更</button>
+        <button value="discard">Descartar e trocar / 破棄して変更</button>
+        <button value="cancel">Cancelar / キャンセル</button>
+    </form></dialog>
+    <dialog id="reliefDialog"><form method="dialog">
+        <h3>Relief / リリーフ</h3><select aria-label="Local / 配置先"></select>
+        <button value="apply">Aplicar / 適用</button><button value="cancel">Cancelar / キャンセル</button>
+    </form></dialog>
     <div id="loadingOverlay" class="loading-overlay hidden">
         <div class="loading-card">
             <div class="spinner"></div>

@@ -65,6 +65,8 @@ function fillSelect(id, items, options = {}) {
 function applyInit(data) {
   state.locale = data.locale || "pt-BR";
   state.init = data;
+  $("btnAplDh").hidden = !data.aplDh;
+  $("btnAplDh").onclick = () => post({action:"apl_dh"});
 
   const defaults = data.defaults || {};
   $("startDate").value = defaults.startDateIso || "";
@@ -86,6 +88,8 @@ function applyInit(data) {
     value: (item) => item.codigoFJ,
     text: (item) => `${item.codigoFJ} - ${nameOf(item)}`
   });
+  const lines = [...new Set(data.machines.map(m => m.lineCode).filter(Boolean))].sort();
+  $("lineCode").replaceChildren(new Option("Todas / 全て",""), ...lines.map(line => new Option(line,line)));
   fillSelect("machineId", data.machines, {
     value: (item) => item.id,
     text: (item) => `${item.machineCode || "-"} - ${nameOf(item)}`
@@ -110,6 +114,7 @@ function renderPartCodes(partCodes) {
 function collectFilters() {
   return {
     action: "apply_filters",
+    lineCode: $("lineCode").value,
     startDateIso: $("startDate").value,
     endDateIso: $("endDate").value,
     sectorId: Number($("sectorId").value || 0),

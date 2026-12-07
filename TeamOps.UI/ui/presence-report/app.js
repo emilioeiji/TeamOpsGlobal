@@ -497,7 +497,7 @@ function renderRows(rows) {
                     <small>${escapeHtml(t("absencesWithoutSunday"))}: ${row.absencesWithoutSunday ?? 0}</small>
                 </td>
                 <td>
-                    <span class="percent-pill ${row.below82WithSunday ? "percent-pill-alert" : ""}">${formatPercent(row.presencePercentWithSunday ?? row.presencePercent)}</span>
+                    <span title="${formatHours(row.workedMinutes / 60)} / ${formatHours(row.expectedMinutes / 60)} · Δ ${formatHours(row.partialMinutes / 60)}" class="percent-pill ${row.below82WithSunday ? "percent-pill-alert" : ""}">${formatPercent(row.presencePercentWithSunday ?? row.presencePercent)}</span>
                     <small>${escapeHtml(t("absencesWithSunday"))}: ${row.absencesWithSunday ?? 0}</small>
                 </td>
                 <td>
@@ -550,7 +550,7 @@ function localizedName(name, nameJp) {
 }
 
 function formatPercent(value) {
-    return `${Number(value || 0).toFixed(1)}%`;
+    return `${Number(value || 0).toFixed(2)}%`;
 }
 
 function formatHours(value) {

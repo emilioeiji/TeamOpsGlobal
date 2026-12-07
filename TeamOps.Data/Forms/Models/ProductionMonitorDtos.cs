@@ -5,6 +5,11 @@ namespace TeamOps.UI.Forms.Models
 {
     public sealed class ProductionDashboardFilter
     {
+        public bool ManagementDayOnly { get; set; }
+        public string LineCode { get; set; } = "";
+        public string OperatorCode { get; set; } = "";
+        public int GroupId { get; set; }
+        public string PartCode { get; set; } = "";
         public DateTime Date { get; set; }
         public int ShiftId { get; set; }
         public int SectorId { get; set; }

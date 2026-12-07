@@ -29,17 +29,15 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 function bindEvents() {
+    for (const id of ["reviewState", "sectorFilter", "reasonFilter"]) {
+        document.getElementById(id).addEventListener("change", applyFilters);
+    }
     document.getElementById("btnAdd").addEventListener("click", () => openCreateModal());
     document.getElementById("btnCancelModal").addEventListener("click", closeModal);
     document.getElementById("btnSaveModal").addEventListener("click", saveRequest);
 
-    document.querySelectorAll("input[name='shiftFilter']").forEach(radio => {
-        radio.addEventListener("change", () => {
-            send({
-                action: "filter_shift",
-                shiftId: getCurrentShiftId()
-            });
-        });
+    document.getElementById("shiftFilter").addEventListener("change", () => {
+        send({action: "filter_shift", shiftId: getCurrentShiftId()});
     });
 
     document.getElementById("startDate").addEventListener("change", applyFilters);
@@ -78,7 +76,7 @@ function send(payload) {
 }
 
 function getCurrentShiftId() {
-    return Number(document.querySelector("input[name='shiftFilter']:checked")?.value ?? 0);
+    return Number(document.getElementById("shiftFilter").value ?? 0);
 }
 
 window.chrome.webview.addEventListener("message", event => {
@@ -86,11 +84,24 @@ window.chrome.webview.addEventListener("message", event => {
 
     if (msg.type === "select_all" || msg.type === "select_all_by_shift") {
         requests = msg.data || [];
+        for (const [id, key, label] of [["sectorFilter","sectorId","sectorName"],["reasonFilter","todokeMotivoId","todokeMotivoName"]]) {
+            const select = document.getElementById(id);
+            const previous = select.value;
+            select.replaceChildren(new Option("Todos / すべて", ""));
+            for (const [value, name] of new Map(requests.map(row => [row[key], row[label]]))) {
+                select.add(new Option(name || String(value), value));
+            }
+            select.value = previous;
+            if (select.selectedIndex < 0) select.selectedIndex = 0;
+        }
         applyFilters();
         return;
     }
 
     if (msg.type === "paidleave_permissions") {
+        const shifts = document.getElementById("shiftFilter");
+        shifts.replaceChildren(new Option("Todos / 全て", "0"));
+        for (const item of msg.shifts || []) shifts.add(new Option(item.name, item.id));
         permissions = {
             canCreate: msg.canCreate === true,
             canEdit: msg.canEdit === true,
@@ -147,6 +158,9 @@ function applyFilters() {
     const startDate = document.getElementById("startDate").value;
     const endDate = document.getElementById("endDate").value;
 
+    const status = document.getElementById("reviewState").value;
+    const sector = document.getElementById("sectorFilter").value;
+    const reason = document.getElementById("reasonFilter").value;
     const filtered = requests.filter(item => {
         const isConferenciaCompleted = Number(item.hasConferencia) === 1;
         const itemDate = normalizeDate(item.requestDate);
@@ -154,7 +168,8 @@ function applyFilters() {
             (!startDate || itemDate >= startDate) &&
             (!endDate || itemDate <= endDate);
 
-        if (!matchesDate || (!searchTerm && isConferenciaCompleted)) {
+        if (!matchesDate || (status !== "all" && (status === "done") !== isConferenciaCompleted)
+            || (sector && String(item.sectorId) !== sector) || (reason && String(item.todokeMotivoId) !== reason)) {
             return false;
         }
 
@@ -235,7 +250,9 @@ function renderTable(items) {
     `;
 
     for (const item of items) {
-        const editButton = permissions.canEdit ? `
+        const completed = Number(item.hasConferencia) === 1;
+        const editable = permissions.canEdit && !completed;
+        const editButton = editable ? `
             <button
                 type="button"
                 class="icon-btn icon-btn-edit"
@@ -244,7 +261,7 @@ function renderTable(items) {
                 aria-label="Editar solicitação ${item.id}">
                 ${ACTION_ICONS.edit}
             </button>` : "";
-        const deleteButton = permissions.canDelete ? `
+        const deleteButton = permissions.canDelete && !completed ? `
             <button
                 type="button"
                 class="icon-btn icon-btn-delete"
@@ -255,15 +272,16 @@ function renderTable(items) {
             </button>` : "";
         html += `
             <tr>
-                <td>${item.operatorName}</td>
+                <td>${escapeHtmlAttr(item.operatorName || "")} · ${escapeHtmlAttr(item.operatorCodigoFJ)}
+                <br><small>${escapeHtmlAttr(item.sectorName || "")} · ${completed ? "Conferido / 確認済 " + escapeHtmlAttr((item.conferenciaInfo || "").replace("|", " · ")) : "Pendente / 未確認"}</small></td>
                 <td class="text-center">${item.requestDate}</td>
                 <td class="text-center">${item.authorizedBy}</td>
                 <td class="text-center motivo-cell" data-notes="${escapeHtmlAttr(item.notes || "")}">
                     ${item.todokeMotivoName ?? ""}
                 </td>
                 <td class="text-center">
-                    <span class="${permissions.canEdit ? "cursor-pointer" : "status-disabled"}"
-                          ${permissions.canEdit ? `onclick="toggleTodoke(${item.id})"` : ""}
+                    <span class="${editable ? "cursor-pointer" : "status-disabled"}"
+                          ${editable ? `onclick="toggleTodoke(${item.id})"` : ""}
                           onmouseenter="requestTodokeInfo(${item.id})"
                           onmouseleave="hideTooltip()">
                         ${item.hasTodoke
@@ -274,8 +292,8 @@ function renderTable(items) {
                 <td class="text-center">
                     ${item.todokeMotivoName === "Yukyu"
                         ? `
-                            <span class="${permissions.canEdit ? "cursor-pointer" : "status-disabled"}"
-                                  ${permissions.canEdit ? `onclick="toggleFolha(${item.id})"` : ""}
+                            <span class="${editable ? "cursor-pointer" : "status-disabled"}"
+                                  ${editable ? `onclick="toggleFolha(${item.id})"` : ""}
                                   onmouseenter="requestFolhaInfo(${item.id})"
                                   onmouseleave="hideTooltip()">
                                 ${item.hasFolha
@@ -286,8 +304,8 @@ function renderTable(items) {
                         : "<span class='text-muted'>—</span>"}
                 </td>
                 <td class="text-center">
-                    <span class="${permissions.canEdit && canMarkConferencia(item) ? "cursor-pointer" : "status-disabled"}"
-                          ${permissions.canEdit && canMarkConferencia(item) ? `onclick="toggleConferencia(${item.id})"` : `title="${getConferenciaStatusMessage(item)}"`}
+                    <span class="${editable && canMarkConferencia(item) ? "cursor-pointer" : "status-disabled"}"
+                          ${editable && canMarkConferencia(item) ? `onclick="toggleConferencia(${item.id})"` : `title="${getConferenciaStatusMessage(item)}"`}
                           onmouseenter="requestConferenciaInfo(${item.id})"
                           onmouseleave="hideTooltip()">
                         ${item.hasConferencia

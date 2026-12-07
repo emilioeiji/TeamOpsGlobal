@@ -182,7 +182,8 @@ namespace TeamOps.UI.Services
 
             var storageByOperator = operators.ToDictionary(op => op.CodigoFJ,
                 op => op.IsRelief ? sectorId : ResolveStorageSectorId(sectorId, op.HomeSectorId), StringComparer.OrdinalIgnoreCase);
-            var assignmentSectorIds = storageByOperator.Values.Distinct().ToArray();
+            var reliefCodes = operators.Where(o => o.IsRelief).Select(o => o.CodigoFJ).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var assignmentSectorIds = storageByOperator.Values.Concat(authorizedSectorIds ?? []).Distinct().ToHashSet();
 
             var assignments = operatorCodes.Length == 0
                 ? new Dictionary<string, Dictionary<int, HaidaiAssignmentRecord>>(StringComparer.OrdinalIgnoreCase)
@@ -206,25 +207,22 @@ namespace TeamOps.UI.Services
                         COALESCE(Notes, '') AS Notes
                     FROM HaidaiAssignments
                     WHERE ShiftId = @ShiftId
-                      AND SectorId IN @SectorIds
                       AND OperatorCodigoFJ IN @OperatorCodes
                       AND date(ScheduleDate) BETWEEN date(@StartDate) AND date(@EndDate);",
                 new
                 {
                     ShiftId = shiftId,
-                    SectorIds = assignmentSectorIds,
                     OperatorCodes = operatorCodes,
                     StartDate = firstDay.ToString("yyyy-MM-dd"),
                     EndDate = lastDay.ToString("yyyy-MM-dd")
                 })
-                .Where(item => item.SectorId == storageByOperator[item.OperatorCodigoFJ])
+                .Where(item => item.SectorId == storageByOperator[item.OperatorCodigoFJ] || reliefCodes.Contains(item.OperatorCodigoFJ))
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(
                     group => group.Key,
-                    group => group.ToDictionary(
-                        item => DateTime.Parse(item.ScheduleDate, CultureInfo.InvariantCulture).Day,
-                        item => item,
-                        EqualityComparer<int>.Default),
+                    group => group.GroupBy(item => DateTime.Parse(item.ScheduleDate, CultureInfo.InvariantCulture).Day)
+                        .ToDictionary(day => day.Key, day => day.OrderByDescending(a => a.LocalId.HasValue)
+                            .ThenByDescending(a => a.Id).First()),
                     StringComparer.OrdinalIgnoreCase);
 
             var exceptions = conn.Query<HaidaiMonthlyExceptionRecord>(
@@ -277,6 +275,8 @@ namespace TeamOps.UI.Services
                                     && exceptionDays.TryGetValue(day, out var foundException)
                                         ? foundException
                                         : null;
+                                if (record != null && op.IsRelief && !assignmentSectorIds.Contains(record.SectorId))
+                                    return new HaidaiMonthlyCell(day, "Ocupado / 配置済", null, false, false, false, "", -1, true, "restricted");
                                 var plannerCode = ResolveMonthlyPlannerCode(record);
                                 var status = ResolveMonthlyStatus(exception, record, plannerCode);
 
@@ -287,7 +287,7 @@ namespace TeamOps.UI.Services
                                     record?.IsTrainee ?? false,
                                     record?.IsLineupActive ?? false,
                                     record?.IsHolidayWork ?? false,
-                                    status);
+                                    status, record?.SectorId, op.IsRelief, Revision(record));
                             })
                             .ToList();
 
@@ -309,6 +309,10 @@ namespace TeamOps.UI.Services
                 dayNumbers,
                 groups);
         }
+
+        private static string Revision(HaidaiAssignmentRecord? row) => row == null ? "empty" :
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(row)));
 
         public void SaveMonthlyPlan(
             HaidaiMonthlySaveRequest request,
@@ -366,7 +370,7 @@ namespace TeamOps.UI.Services
                     WHERE SectorId IN @SectorIds AND COALESCE(IsActive, 1) = 1;",
                 new
                 {
-                    SectorIds = localSectorIds
+                    SectorIds = localSectorIds.Concat(authorizedSectorIds ?? []).Distinct().ToArray()
                 },
                 transaction)
                 .ToList();
@@ -439,6 +443,9 @@ namespace TeamOps.UI.Services
                     StringComparer.OrdinalIgnoreCase);
 
             var links = LoadReliefLinks(conn, transaction);
+            var localsById = locals.ToDictionary(item => item.Id);
+            if (request.Cells.DistinctBy(c => (c.OperatorCodigoFJ.ToUpperInvariant(), c.Day)).Count() != request.Cells.Count)
+                throw new InvalidOperationException("Célula duplicada / セルの重複");
             foreach (var cell in request.Cells)
             {
                 if (cell.Day < 1 || cell.Day > lastDay.Day)
@@ -461,6 +468,35 @@ namespace TeamOps.UI.Services
 
                 var isRelief = links.Contains(cell.OperatorCodigoFJ);
                 var storageSectorId = isRelief ? request.SectorId : ResolveStorageSectorId(request.SectorId, homeSectorId);
+                if (cell.TargetLocalId > 0)
+                {
+                    if (!isRelief || !localsById.TryGetValue(cell.TargetLocalId, out var target)
+                        || !string.Equals(target.ShortCode, cell.AssignmentCode.TrimEnd('#'), StringComparison.OrdinalIgnoreCase)
+                        || authorizedSectorIds == null || !authorizedSectorIds.Contains(target.SectorId)
+                        || !links[cell.OperatorCodigoFJ].Append(homeSectorId).Contains(target.SectorId))
+                        throw new UnauthorizedAccessException("Destino inválido / 配置先が無効です");
+                    storageSectorId = target.SectorId;
+                }
+                if (isRelief && cell.ExpectedRevision != null)
+                {
+                    if (dayAssignments.Count() > 1)
+                        throw new InvalidOperationException("Escalas duplicadas. Revise o histórico. / 配置が重複しています。");
+                    var prior = dayAssignments.SingleOrDefault();
+                    if (Revision(prior) != cell.ExpectedRevision)
+                        throw new InvalidOperationException("Escala alterada. Atualize o mês. / 配置が変更されました。再読込してください。");
+                    if (prior != null && prior.SectorId != storageSectorId)
+                    {
+                        if (cell.TargetLocalId <= 0 || authorizedSectorIds == null || !authorizedSectorIds.Contains(prior.SectorId)
+                            || !links[cell.OperatorCodigoFJ].Append(homeSectorId).Contains(prior.SectorId)
+                            || !prior.IsLineupActive || exception != null || !prior.LocalId.HasValue)
+                            throw new UnauthorizedAccessException("Transferência indisponível / 異動できません");
+                        conn.Execute(@"UPDATE HaidaiMovements SET SectorId=@storageSectorId
+                            WHERE OperatorCodigoFJ=@OperatorCodigoFJ AND ScheduleDate=@dateIso
+                            AND ShiftId=@ShiftId AND SectorId=@SectorId",
+                            new { storageSectorId, cell.OperatorCodigoFJ, dateIso, request.ShiftId, prior.SectorId }, transaction);
+                        prior.SectorId = storageSectorId;
+                    }
+                }
                 var existing = dayAssignments.FirstOrDefault(row => row.SectorId == storageSectorId);
                 var foreign = dayAssignments.Where(row => row.SectorId != storageSectorId).ToList();
                 if (foreign.Count > 0)
@@ -470,12 +506,14 @@ namespace TeamOps.UI.Services
                         throw new InvalidOperationException($"Conflito: {cell.OperatorCodigoFJ} ja escalado em outro setor em {dateIso}.");
                     existing ??= foreign[0];
                 }
-                var allowedLocalSectorIds = isRelief ? new[] { request.SectorId } : GetSelectableLocalSectorIds(request.SectorId, homeSectorId);
+                var allowedLocalSectorIds = isRelief ? new[] { storageSectorId } : GetSelectableLocalSectorIds(request.SectorId, homeSectorId);
                 var localsByCode = locals
                     .Where(item => allowedLocalSectorIds.Contains(item.SectorId))
                     .GroupBy(item => item.ShortCode, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(group => group.Key.Trim(), group => group.First(), StringComparer.OrdinalIgnoreCase);
 
+                if (cell.TargetLocalId > 0)
+                    localsByCode[localsById[cell.TargetLocalId].ShortCode] = localsById[cell.TargetLocalId];
                 var code = cell.AssignmentCode.Trim().TrimEnd('#');
                 if (isRelief && code.Length > 0 && !IsDisplayExceptionCode(code) && !IsOffDayCode(code) && !localsByCode.ContainsKey(code))
                     throw new InvalidOperationException($"Posto fora do setor: {code}.");
@@ -1057,7 +1095,23 @@ namespace TeamOps.UI.Services
                 summary,
                 grouped,
                 areaTotals,
-                displayAreas);
+                displayAreas)
+            {
+                LineLeaders = conn.Query<string>(@"WITH line AS (
+                    SELECT n.ParentId AS Id FROM Sectors s JOIN OrganizationNodes n ON n.Id=s.OrganizationNodeId
+                    JOIN OrganizationNodes parent ON parent.Id=n.ParentId AND parent.IsActive=1
+                    WHERE s.Id=@sectorId AND n.IsActive=1 AND s.IsActive=1)
+                    SELECT COALESCE(NULLIF(o.NameRomanji,''),o.CodigoFJ)
+                    FROM Users u JOIN AccessProfiles p ON p.Id=u.ProfileId AND p.IsActive=1
+                    JOIN Operators o ON o.CodigoFJ=u.CodigoFJ AND o.Status=1
+                    JOIN OrganizationNodes ref ON ref.Id=u.ReferenceNodeId AND ref.IsActive=1
+                    LEFT JOIN UserSectorAssignments a ON a.UserId=u.Id
+                    LEFT JOIN Sectors s ON s.Id=a.SectorId AND s.IsActive=1
+                    LEFT JOIN OrganizationNodes n ON n.Id=s.OrganizationNodeId AND n.IsActive=1
+                    WHERE u.IsActive=1 AND p.Code='GL' COLLATE NOCASE
+                    AND (ref.Id IN line OR ref.ParentId IN line OR n.ParentId IN line)
+                    GROUP BY o.CodigoFJ ORDER BY 1 COLLATE NOCASE", new { sectorId }).ToArray()
+            };
         }
 
         private static IReadOnlyList<HaidaiDisplayArea> BuildDisplayAreas(
@@ -4163,7 +4217,7 @@ namespace TeamOps.UI.Services
         bool IsTrainee,
         bool IsLineupActive,
         bool IsHolidayWork,
-        string Status);
+        string Status, int? SourceSectorId, bool IsRelief, string Revision);
 
     public sealed record HaidaiMonthlySaveRequest(
         int Year,
@@ -4176,7 +4230,7 @@ namespace TeamOps.UI.Services
         string OperatorCodigoFJ,
         int Day,
         string AssignmentCode,
-        bool IsHolidayWork);
+        bool IsHolidayWork, int TargetLocalId = 0, string? ExpectedRevision = null);
 
     public sealed record HaidaiBoardPayload(
         string DateIso,
@@ -4185,7 +4239,10 @@ namespace TeamOps.UI.Services
         HaidaiSummary Summary,
         IReadOnlyList<HaidaiGroupBlock> Groups,
         IReadOnlyList<HaidaiAreaTotal> AreaTotals,
-        IReadOnlyList<HaidaiDisplayArea> Areas);
+        IReadOnlyList<HaidaiDisplayArea> Areas)
+    {
+        public IReadOnlyList<string> LineLeaders { get; init; } = [];
+    }
 
     public sealed record HaidaiDisplayArea(
         int Id,

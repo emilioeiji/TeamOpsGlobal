@@ -16,6 +16,7 @@ public static class DashboardResourceCatalog
         new("btnTasks", "tasks", "open:tasks", ModuleCodes.Tasks, PermissionActions.View, "Tasks", "タスク"),
         new("btnMasterCard", "mastercard", "open:mastercard", ModuleCodes.MasterCard, PermissionActions.View, "MasterCard", "MasterCard"),
         new("btnProduction", "production", "open:production", ModuleCodes.Production, PermissionActions.View, "Producao", "生産"),
+        new("btnAplDh", "aplDh", "open:apldh", ModuleCodes.Production, PermissionActions.View, "Produção APL-DH", "生産 APL-DH"),
         new("btnHikitsugui", "hikitsuguiCreate", "open:hikitsugui", ModuleCodes.Hikitsugui, PermissionActions.Create, "Hikitsugui", "引継ぎ"),
         new("btnHikitsuguiLeaderRead", "hikitsuguiRead", "open:hikitsugui_read", ModuleCodes.Hikitsugui, PermissionActions.View, "Leitura Hikitsugui", "引継ぎ閲覧"),
         new("btnSobraDePeca", "sobraDePeca", "open:sobradepeca", ModuleCodes.SobraDePeca, PermissionActions.View, "Sobra de Peca", "製品残り"),

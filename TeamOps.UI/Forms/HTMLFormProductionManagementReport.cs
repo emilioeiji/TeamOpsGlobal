@@ -21,6 +21,7 @@ namespace TeamOps.UI.Forms
         private readonly SqliteConnectionFactory _factory;
         private readonly AuthorizationService _authorization;
         private readonly int _userId;
+        private readonly User _user;
         private readonly Microsoft.Web.WebView2.WinForms.WebView2 _webView;
 
         public HTMLFormProductionManagementReport(
@@ -32,6 +33,7 @@ namespace TeamOps.UI.Forms
             _factory = factory;
             _authorization = new AuthorizationService(factory);
             _userId = currentUser.Id;
+            _user = currentUser;
 
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text = L("Relatorio Gerencial de Producao", "Production Management Report");
@@ -77,6 +79,10 @@ namespace TeamOps.UI.Forms
 
                 switch (action)
                 {
+                    case "apl_dh":
+                        _authorization.Demand(_userId, ModuleCodes.Reports, PermissionActions.View);
+                        using (var form = new AplDhForm(_factory, _user, true)) form.ShowDialog(this);
+                        break;
                     case "load":
                         _ = RunBackgroundAsync(SendInit);
                         break;
@@ -96,7 +102,7 @@ namespace TeamOps.UI.Forms
                             ReadString(root, "partCode"),
                             ReadString(root, "leaderCode"),
                             ReadBool(root, "onlyActive", true),
-                            ReadBool(root, "onlyProduction", false));
+                            ReadBool(root, "onlyProduction", false), ReadString(root, "lineCode"));
                         _ = RunBackgroundAsync(() => SendReport(filter));
                         break;
                 }
@@ -131,6 +137,8 @@ namespace TeamOps.UI.Forms
                 data = new
                 {
                     locale = Program.CurrentLocale,
+                    aplDh = new TeamOps.Data.Services.AplDhService(_factory, _userId, Program.CurrentSession?.SelectedSectorId)
+                        .Sector(PermissionActions.View) > 0,
                     defaults = new
                     {
                         startDateIso = startDate.ToString("yyyy-MM-dd"),
@@ -152,7 +160,7 @@ namespace TeamOps.UI.Forms
                     sectors = init.Sectors.Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp }),
                     groups = init.Groups.Select(item => new { id = item.Id, namePt = item.NamePt, nameJp = item.NameJp }),
                     locals = init.Locals.Select(item => new { id = item.Id, sectorId = item.SectorId, namePt = item.NamePt, nameJp = item.NameJp }),
-                    machines = init.Machines.Select(item => new { id = item.Id, sectorId = item.SectorId, localId = item.LocalId, machineCode = item.MachineCode, namePt = item.NamePt, nameJp = item.NameJp }),
+                    machines = init.Machines.Select(item => new { id = item.Id, sectorId = item.SectorId, localId = item.LocalId, machineCode = item.MachineCode, lineCode = item.LineCode, namePt = item.NamePt, nameJp = item.NameJp }),
                     operators = init.Operators.Select(item => new { codigoFJ = item.CodigoFJ, shiftId = item.ShiftId, sectorId = item.SectorId, groupId = item.GroupId, isLeader = item.IsLeader, isActive = item.IsActive, namePt = item.NamePt, nameJp = item.NameJp }),
                     partCodes = init.PartCodes
                 }

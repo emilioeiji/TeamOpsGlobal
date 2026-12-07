@@ -361,4 +361,7 @@
     <Copy SourceFiles="$(GeneratedConfig)" DestinationFiles="$(ExeConfig)" Condition="Exists('$(GeneratedConfig)')" />
   </Target>
 
+  <ItemGroup>
+    <None Update="ui/apl-dh/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

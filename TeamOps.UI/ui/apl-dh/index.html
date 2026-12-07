@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TeamOps · APL-DH</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <h1>Produção / 生産 · APL-DH</h1>
+  <span id="user"></span><span id="reference"></span><span id="last"></span>
+</header>
+<main>
+  <form id="controls">
+    <label>De / 開始<input type="date" id="from" required></label>
+    <label>Até / 終了<input type="date" id="to" required></label>
+    <label>Turno / シフト<select id="shift"><option value="all">Todos / 全て</option><option>Hirukin</option><option>Yakin</option></select></label>
+    <button value="refresh">Atualizar / 更新</button>
+    <button value="import" hidden>Importar / 取込</button>
+    <button value="reimport" hidden>Reimportar / 再取込</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="filters">
+    <select id="stage" aria-label="Processo / 工程"><option value="">Processos / 全工程</option><option>SHINSEKI</option><option>BATUAKE</option></select>
+    <input id="person" placeholder="Operador / 作業者 · FJ">
+    <input id="equipment" placeholder="Equipamento / 設備">
+    <input id="batch" placeholder="Batch / バッチ">
+    <input id="lot" placeholder="Lote / ロット">
+  </div>
+  <section id="totals"></section>
+  <div id="panels"></div>
+  <section><h2>Batch / バッチ</h2><div id="details"></div><button id="more" hidden>Mais / もっと見る</button></section>
+</main>
+<script src="app.js"></script>
+</html>

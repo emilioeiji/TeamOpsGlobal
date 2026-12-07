@@ -60,6 +60,21 @@ public sealed class PaidLeaveAuthorizationTests
         authorization.DemandRequest(glUser, PermissionActions.Delete, requestId);
     }
 
+    [Fact]
+    public void LineLeaderIsVisibleAcrossSectorsWithoutChangingStaffing()
+    {
+        using var context = new DatabaseTestContext();
+        var user = CreateUser(context, "GL", "5552", "FJ-LINE", "DAD");
+        var sector = GetSectorId(context, "G-BARERU");
+        var service = new UI.Services.HaidaiModuleService(context.Factory);
+        var board = service.GetBoard(DateTime.Today, 1, sector, [sector]);
+        Assert.Single(board.LineLeaders, name => name == "FJ-LINE");
+        Assert.Equal(0, board.Summary.AssignedCount);
+        using var conn = context.Factory.CreateOpenConnection();
+        conn.ExecuteNonQuery($"UPDATE Users SET IsActive=0 WHERE Id={user}");
+        Assert.Empty(service.GetBoard(DateTime.Today, 1, sector, [sector]).LineLeaders);
+    }
+
     private static string CreateOperator(DatabaseTestContext context, string codigoFJ, string sectorCode)
     {
         var sectorId = GetSectorId(context, sectorCode);

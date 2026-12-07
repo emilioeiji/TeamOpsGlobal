@@ -1,5 +1,6 @@
 SELECT 
     a.Id AS id,
+    s.NamePt AS sectorName, o.SectorId AS sectorId,
     a.OperatorCodigoFJ AS operatorCodigoFJ,
     a.TodokeMotivoId AS todokeMotivoId,
     o.NameRomanji AS operatorName,
@@ -33,14 +34,15 @@ SELECT
         ) THEN 1 ELSE 0
     END AS hasConferencia,
     (
-        SELECT c.TakenBy || '|' || c.TakenAt
-        FROM YukyuConferencia c
+        SELECT COALESCE(NULLIF(reviewer.NameRomanji,''),c.TakenBy) || '|' || c.TakenAt
+        FROM YukyuConferencia c LEFT JOIN Operators reviewer ON reviewer.CodigoFJ=c.TakenBy
         WHERE c.AcompYukyuId = a.Id
         ORDER BY c.Id DESC
         LIMIT 1
     ) AS conferenciaInfo
 FROM AcompYukyu a
 JOIN Operators o ON o.CodigoFJ = a.OperatorCodigoFJ
+JOIN Sectors s ON s.Id=o.SectorId
 LEFT JOIN Operators l ON l.CodigoFJ = a.AuthorizedByCodigoFJ
 WHERE (@ShiftId = 0 OR o.ShiftId = @ShiftId)
   AND o.SectorId IN @AuthorizedSectorIds

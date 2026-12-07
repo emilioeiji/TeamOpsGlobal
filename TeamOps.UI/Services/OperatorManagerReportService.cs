@@ -102,9 +102,13 @@ namespace TeamOps.UI.Services
                     LEFT JOIN Sectors sec ON sec.Id = o.SectorId
                     LEFT JOIN Groups g ON g.Id = o.GroupId
                     WHERE COALESCE(o.Status, 1) = 1
-                      AND o.SectorId IN @AuthorizedSectorIds
-                      AND (@ShiftId <= 0 OR o.ShiftId = @ShiftId)
-                      AND (@SectorId <= 0 OR o.SectorId = @SectorId)
+                      AND ((o.SectorId IN @AuthorizedSectorIds AND (@SectorId <= 0 OR o.SectorId=@SectorId)
+                            AND (@ShiftId <= 0 OR o.ShiftId=@ShiftId))
+                        OR EXISTS (SELECT 1 FROM HaidaiAssignments a
+                            WHERE a.OperatorCodigoFJ=o.CodigoFJ AND a.SectorId IN @AuthorizedSectorIds
+                            AND (@SectorId<=0 OR a.SectorId=@SectorId) AND (@ShiftId<=0 OR a.ShiftId=@ShiftId)
+                            AND a.ScheduleDate BETWEEN @ScopeStart AND @ScopeEnd
+                            AND (o.OperatorType='Relief' COLLATE NOCASE OR o.SectorId=a.SectorId)))
                       AND (@GroupId <= 0 OR o.GroupId = @GroupId)
                       AND (
                             @Search = ''
@@ -121,6 +125,7 @@ namespace TeamOps.UI.Services
                     filter.SectorId,
                     filter.GroupId,
                     Search = search,
+                    ScopeStart = startDate.ToString("yyyy-MM-dd"), ScopeEnd = endDate.ToString("yyyy-MM-dd"),
                     AuthorizedSectorIds = _authorizedSectorIds
                 })
                 .ToList();
@@ -143,12 +148,14 @@ namespace TeamOps.UI.Services
                     SELECT
                         ha.OperatorCodigoFJ,
                         date(ha.ScheduleDate) AS Day,
-                        ha.ShiftId,
+                        ha.ShiftId, ha.SectorId,
+                        (SELECT COALESCE(NULLIF(NamePt,''),NameJp) FROM Shifts WHERE Id=ha.ShiftId) AS ScheduledShift,
                         ha.LocalId,
                         COALESCE(NULLIF(l.NamePt, ''), NULLIF(l.NameJp, ''), '') AS LocalName,
                         COALESCE(ha.AssignmentCode, '') AS AssignmentCode,
                         COALESCE(ha.AvailabilityStatus, '') AS AvailabilityStatus,
                         COALESCE(ha.IsLineupActive, 1) AS IsLineupActive,
+                        COALESCE(ha.IsHolidayWork, 0) AS IsHolidayWork,
                         COALESCE(ha.IsTrainee, 0) AS IsTrainee
                     FROM HaidaiAssignments ha
                     LEFT JOIN Locals l ON l.Id = ha.LocalId
@@ -163,6 +170,10 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            var excludedDays = scheduleRows.Where(r => !_authorizedSectorIds.Contains(r.SectorId)
+                    || (filter.SectorId > 0 && r.SectorId != filter.SectorId) || (filter.ShiftId > 0 && r.ShiftId != filter.ShiftId))
+                .Select(r => (r.OperatorCodigoFJ, r.Day)).ToHashSet();
+            scheduleRows.RemoveAll(r => excludedDays.Contains((r.OperatorCodigoFJ, r.Day)));
             var latestSchedulesByOperator = scheduleRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(
@@ -184,7 +195,7 @@ namespace TeamOps.UI.Services
                         CASE
                             WHEN EXISTS (
                                 SELECT 1
-                                FROM YukyuTodoke y
+                                FROM YukyuConferencia y
                                 WHERE y.AcompYukyuId = a.Id
                             ) THEN 1
                             ELSE 0
@@ -202,6 +213,7 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            todokeRows.RemoveAll(r => excludedDays.Contains((r.OperatorCodigoFJ, r.Day)));
             var latestTodokesByOperator = todokeRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(
@@ -233,13 +245,14 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            movementRows.RemoveAll(r => excludedDays.Contains((r.OperatorCodigoFJ, r.Day)));
             var latestMovementsByOperator = movementRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(
                     group => group.Key,
                     group => (IReadOnlyDictionary<string, OperatorManagerMovementRow>)group
                         .GroupBy(item => item.Day, StringComparer.OrdinalIgnoreCase)
-                        .ToDictionary(dayGroup => dayGroup.Key, dayGroup => dayGroup.First(), StringComparer.OrdinalIgnoreCase),
+                        .ToDictionary(dayGroup => dayGroup.Key, dayGroup => MergeMovements(dayGroup), StringComparer.OrdinalIgnoreCase),
                     StringComparer.OrdinalIgnoreCase);
 
             var followUpCountByOperator = conn.Query<OperatorManagerFollowUpCountRow>(
@@ -259,7 +272,8 @@ namespace TeamOps.UI.Services
                 })
                 .ToDictionary(item => item.OperatorCodigoFJ, item => item.Count, StringComparer.OrdinalIgnoreCase);
 
-            var emptyPresenceMap = new Dictionary<string, OperatorManagerPresenceRow>(StringComparer.OrdinalIgnoreCase);
+            var directoryPresences = ReadOperationalPresences(conn, operatorCodes, startDate, endDate)
+                .ToLookup(r => r.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase);
             var emptyScheduleMap = new Dictionary<string, OperatorManagerScheduleRow>(StringComparer.OrdinalIgnoreCase);
             var emptyTodokeMap = new Dictionary<string, OperatorManagerTodokeRow>(StringComparer.OrdinalIgnoreCase);
             var emptyMovementMap = new Dictionary<string, OperatorManagerMovementRow>(StringComparer.OrdinalIgnoreCase);
@@ -275,15 +289,18 @@ namespace TeamOps.UI.Services
                     todokesByDay ??= emptyTodokeMap;
                     movementsByDay ??= emptyMovementMap;
 
+                    var actualPresences = directoryPresences[row.CodigoFJ]
+                        .Where(r => !excludedDays.Contains((row.CodigoFJ, r.Day)))
+                        .ToDictionary(r => r.Day, r => new OperatorManagerPresenceRow { Day = r.Day, LastPresence = r.LastPresence });
                     var attendanceByDay = BuildAttendanceDaySummaries(
                         schedulesByDay,
-                        emptyPresenceMap,
+                        actualPresences,
                         todokesByDay,
-                        movementsByDay);
+                        movementsByDay, row.ShiftName);
 
                     var metrics = BuildPresenceMetrics(
                         attendanceByDay.Values,
-                        emptyPresenceMap,
+                        actualPresences,
                         todokesByDay.Values,
                         followUpCount);
 
@@ -364,9 +381,13 @@ namespace TeamOps.UI.Services
                     LEFT JOIN Sectors sec ON sec.Id = o.SectorId
                     LEFT JOIN Groups g ON g.Id = o.GroupId
                     WHERE COALESCE(o.Status, 1) = 1
-                      AND o.SectorId IN @AuthorizedSectorIds
-                      AND (@ShiftId <= 0 OR o.ShiftId = @ShiftId)
-                      AND (@SectorId <= 0 OR o.SectorId = @SectorId)
+                      AND ((o.SectorId IN @AuthorizedSectorIds AND (@SectorId <= 0 OR o.SectorId=@SectorId)
+                            AND (@ShiftId <= 0 OR o.ShiftId=@ShiftId))
+                        OR EXISTS (SELECT 1 FROM HaidaiAssignments a
+                            WHERE a.OperatorCodigoFJ=o.CodigoFJ AND a.SectorId IN @AuthorizedSectorIds
+                            AND (@SectorId<=0 OR a.SectorId=@SectorId) AND (@ShiftId<=0 OR a.ShiftId=@ShiftId)
+                            AND a.ScheduleDate BETWEEN @ScopeStart AND @ScopeEnd
+                            AND (o.OperatorType='Relief' COLLATE NOCASE OR o.SectorId=a.SectorId)))
                       AND (@GroupId <= 0 OR o.GroupId = @GroupId)
                       AND (
                             @Search = ''
@@ -381,6 +402,7 @@ namespace TeamOps.UI.Services
                     filter.SectorId,
                     filter.GroupId,
                     Search = search,
+                    ScopeStart = startDate.ToString("yyyy-MM-dd"), ScopeEnd = endDate.ToString("yyyy-MM-dd"),
                     AuthorizedSectorIds = _authorizedSectorIds
                 })
                 .ToList();
@@ -408,7 +430,8 @@ namespace TeamOps.UI.Services
                     SELECT
                         ha.OperatorCodigoFJ,
                         date(ha.ScheduleDate) AS Day,
-                        ha.ShiftId,
+                        ha.ShiftId, ha.SectorId,
+                        (SELECT COALESCE(NULLIF(NamePt,''),NameJp) FROM Shifts WHERE Id=ha.ShiftId) AS ScheduledShift,
                         ha.LocalId,
                         COALESCE(NULLIF(l.NamePt, ''), NULLIF(l.NameJp, ''), '') AS LocalName,
                         COALESCE(ha.AssignmentCode, '') AS AssignmentCode,
@@ -436,7 +459,8 @@ namespace TeamOps.UI.Services
                     SELECT
                         ha.OperatorCodigoFJ,
                         date(ha.ScheduleDate) AS Day,
-                        ha.ShiftId,
+                        ha.ShiftId, ha.SectorId,
+                        (SELECT COALESCE(NULLIF(NamePt,''),NameJp) FROM Shifts WHERE Id=ha.ShiftId) AS ScheduledShift,
                         ha.LocalId,
                         COALESCE(NULLIF(l.NamePt, ''), NULLIF(l.NameJp, ''), '') AS LocalName,
                         COALESCE(ha.AssignmentCode, '') AS AssignmentCode,
@@ -466,12 +490,15 @@ namespace TeamOps.UI.Services
                         Date AS PresenceDateTime
                     FROM OperatorPresence
                     WHERE CodigoFJ IN @OperatorCodes
+                      AND SectorId IN @AuthorizedSectorIds AND (@SectorId <= 0 OR SectorId=@SectorId)
+                      AND (@ShiftId <= 0 OR ShiftId=@ShiftId)
                       AND Date >= @StartDateTime
                       AND Date < @EndExclusive
                     ORDER BY CodigoFJ, Date;",
                 new
                 {
                     OperatorCodes = operatorCodes,
+                    AuthorizedSectorIds = _authorizedSectorIds, filter.SectorId, filter.ShiftId,
                     StartDateTime = overtimeStartDate.Date,
                     EndExclusive = overtimeEndDate.Date.AddDays(2)
                 })
@@ -490,7 +517,7 @@ namespace TeamOps.UI.Services
                         CASE
                             WHEN EXISTS (
                                 SELECT 1
-                                FROM YukyuTodoke y
+                                FROM YukyuConferencia y
                                 WHERE y.AcompYukyuId = a.Id
                             ) THEN 1
                             ELSE 0
@@ -546,7 +573,7 @@ namespace TeamOps.UI.Services
                         CASE
                             WHEN EXISTS (
                                 SELECT 1
-                                FROM YukyuTodoke y
+                                FROM YukyuConferencia y
                                 WHERE y.AcompYukyuId = a.Id
                             ) THEN 1
                             ELSE 0
@@ -586,6 +613,18 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            bool Included(OperatorManagerScheduleRow row) =>
+                _authorizedSectorIds.Contains(row.SectorId) && (filter.SectorId <= 0 || row.SectorId == filter.SectorId)
+                && (filter.LocalId <= 0 || row.LocalId == filter.LocalId) && (filter.ShiftId <= 0 || row.ShiftId == filter.ShiftId);
+            var excludedDays = overtimeScheduleRows.Where(row => !Included(row))
+                .Select(row => (row.OperatorCodigoFJ, row.Day)).ToHashSet();
+            scheduleRows = scheduleRows.Where(Included).ToList();
+            overtimeScheduleRows = overtimeScheduleRows.Where(Included).ToList();
+            foreach (var row in overtimeScheduleRows) excludedDays.Remove((row.OperatorCodigoFJ, row.Day));
+            todokeRows.RemoveAll(row => excludedDays.Contains((row.OperatorCodigoFJ, row.Day)));
+            overtimeTodokeRows.RemoveAll(row => excludedDays.Contains((row.OperatorCodigoFJ, row.Day)));
+            movementRows.RemoveAll(row => excludedDays.Contains((row.OperatorCodigoFJ, row.Day)));
+            overtimeMovementRows.RemoveAll(row => excludedDays.Contains((row.OperatorCodigoFJ, row.Day)));
             var schedulesByOperator = scheduleRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => (IReadOnlyDictionary<string, OperatorManagerScheduleRow>)group
@@ -593,6 +632,7 @@ namespace TeamOps.UI.Services
                     .ToDictionary(dayGroup => dayGroup.Key, dayGroup => dayGroup.First(), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
             var presencesByOperator = presenceRows
+                .Where(r => !excludedDays.Contains((r.OperatorCodigoFJ,r.Day)))
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => (IReadOnlyDictionary<string, OperatorManagerPresenceRow>)group
                     .ToDictionary(item => item.Day, item => new OperatorManagerPresenceRow { Day = item.Day, LastPresence = item.LastPresence }, StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
@@ -607,7 +647,7 @@ namespace TeamOps.UI.Services
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => (IReadOnlyDictionary<string, OperatorManagerMovementRow>)group
                     .GroupBy(item => item.Day, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(dayGroup => dayGroup.Key, dayGroup => dayGroup.First(), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                    .ToDictionary(dayGroup => dayGroup.Key, dayGroup => MergeMovements(dayGroup), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
             var overtimeSchedulesByOperator = overtimeScheduleRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
@@ -631,7 +671,7 @@ namespace TeamOps.UI.Services
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => (IReadOnlyDictionary<string, OperatorManagerMovementRow>)group
                     .GroupBy(item => item.Day, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(dayGroup => dayGroup.Key, dayGroup => dayGroup.First(), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+                    .ToDictionary(dayGroup => dayGroup.Key, dayGroup => MergeMovements(dayGroup), StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
             var emptyScheduleMap = new Dictionary<string, OperatorManagerScheduleRow>(StringComparer.OrdinalIgnoreCase);
             var emptyPresenceMap = new Dictionary<string, OperatorManagerPresenceRow>(StringComparer.OrdinalIgnoreCase);
@@ -661,7 +701,8 @@ namespace TeamOps.UI.Services
                 overtimeTodokeMap ??= emptyTodokeMap;
                 overtimeMovementMap ??= emptyMovementMap;
 
-                var attendanceDays = BuildAttendanceDaySummaries(scheduleMap, presenceMap, todokeMap, movementMap);
+                if (filter.LocalId > 0 && scheduleMap.Count == 0) continue;
+                var attendanceDays = BuildAttendanceDaySummaries(scheduleMap, presenceMap, todokeMap, movementMap, op.ShiftName);
                 var metrics = BuildPresenceMetrics(attendanceDays.Values, presenceMap, todokeMap.Values, 0);
                 var overtime = BuildOvertimeMetrics(
                     op,
@@ -717,7 +758,12 @@ namespace TeamOps.UI.Services
                     overtime.OvertimePlusSundaysLabel,
                     latest?.DisplayStatus ?? "Sem registro",
                     latest?.Day ?? string.Empty,
-                    latest?.Area ?? string.Empty);
+                    latest?.Area ?? string.Empty)
+                {
+                    ExpectedMinutes = metrics.ExpectedMinutes, WorkedMinutes = metrics.WorkedMinutes, ActualMinutes = metrics.ActualMinutes,
+                    RegularExpectedMinutes = metrics.RegularExpectedMinutes, RegularWorkedMinutes = metrics.RegularWorkedMinutes,
+                    PartialMinutes = metrics.PartialMinutes
+                };
 
                 LogPresenceReportDiagnostic(
                     row,
@@ -744,13 +790,13 @@ namespace TeamOps.UI.Services
                 rows.Sum(item => item.FaltaDays),
                 rows.Sum(item => item.LateDays),
                 rows.Sum(item => item.EarlyLeaveDays),
-                rows.Count == 0 ? 0 : Math.Round(rows.Average(item => item.PresencePercent), 1),
+                AttendanceMinutes.Percent(rows.Sum(r => r.RegularWorkedMinutes), rows.Sum(r => r.RegularExpectedMinutes)),
                 rows.Sum(item => item.ScheduledDaysWithoutSunday),
                 rows.Sum(item => item.ScheduledDaysWithSunday),
                 rows.Sum(item => item.AbsencesWithoutSunday),
                 rows.Sum(item => item.AbsencesWithSunday),
-                rows.Count == 0 ? 0 : Math.Round(rows.Average(item => item.PresencePercentWithoutSunday), 1),
-                rows.Count == 0 ? 0 : Math.Round(rows.Average(item => item.PresencePercentWithSunday), 1),
+                AttendanceMinutes.Percent(rows.Sum(r => r.RegularWorkedMinutes), rows.Sum(r => r.RegularExpectedMinutes)),
+                AttendanceMinutes.Percent(rows.Sum(r => r.WorkedMinutes), rows.Sum(r => r.ExpectedMinutes)),
                 rows.Count(item => item.ProjectedFinalOvertimeHours > 45d),
                 rows.Count(item => item.ProjectedFinalOvertimeHours >= 35d && item.ProjectedFinalOvertimeHours <= 45d),
                 rows.Count(item => item.ProjectedFinalOvertimeHours < 35d),
@@ -868,12 +914,14 @@ namespace TeamOps.UI.Services
                 @"
                     SELECT
                         date(ha.ScheduleDate) AS Day,
-                        ha.ShiftId,
+                        ha.ShiftId, ha.SectorId,
+                        (SELECT COALESCE(NULLIF(NamePt,''),NameJp) FROM Shifts WHERE Id=ha.ShiftId) AS ScheduledShift,
                         ha.LocalId,
                         COALESCE(NULLIF(l.NamePt, ''), NULLIF(l.NameJp, ''), '') AS LocalName,
                         COALESCE(ha.AssignmentCode, '') AS AssignmentCode,
                         COALESCE(ha.AvailabilityStatus, '') AS AvailabilityStatus,
                         COALESCE(ha.IsLineupActive, 1) AS IsLineupActive,
+                        COALESCE(ha.IsHolidayWork, 0) AS IsHolidayWork,
                         COALESCE(ha.IsTrainee, 0) AS IsTrainee
                     FROM HaidaiAssignments ha
                     LEFT JOIN Locals l ON l.Id = ha.LocalId
@@ -888,6 +936,9 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            var outsideScope = scheduledRows.Where(r => !_authorizedSectorIds.Contains(r.SectorId))
+                .Select(r => r.Day).ToHashSet();
+            scheduledRows.RemoveAll(r => outsideScope.Contains(r.Day));
             var latestScheduleByDay = scheduledRows
                 .GroupBy(item => item.Day)
                 .ToDictionary(group => group.Key, group => group.First());
@@ -906,7 +957,7 @@ namespace TeamOps.UI.Services
                         CASE
                             WHEN EXISTS (
                                 SELECT 1
-                                FROM YukyuTodoke y
+                                FROM YukyuConferencia y
                                 WHERE y.AcompYukyuId = a.Id
                             ) THEN 1
                             ELSE 0
@@ -924,6 +975,8 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            todokeRows.RemoveAll(r => outsideScope.Contains(r.Day));
+            foreach (var day in outsideScope) presentRows.Remove(day);
             var latestTodokeByDay = todokeRows
                 .GroupBy(item => item.Day)
                 .ToDictionary(group => group.Key, group => group.First());
@@ -931,7 +984,7 @@ namespace TeamOps.UI.Services
             var movementRows = conn.Query<OperatorManagerMovementRow>(
                 @"
                     SELECT
-                        date(ScheduleDate) AS Day,
+                        OperatorCodigoFJ, date(ScheduleDate) AS Day,
                         COALESCE(MovementType, '') AS MovementType,
                         COALESCE(EventTime, '') AS EventTime,
                         COALESCE(EventDateTime, '') AS EventDateTime,
@@ -951,10 +1004,11 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
+            movementRows.RemoveAll(r => outsideScope.Contains(r.Day));
             var primaryMovementByDay = movementRows
-                .Where(item => string.IsNullOrWhiteSpace(item.ReplacementOperatorCodigoFJ))
+                .Where(item => string.Equals(item.OperatorCodigoFJ, codigoFJ.Trim(), StringComparison.OrdinalIgnoreCase))
                 .GroupBy(item => item.Day)
-                .ToDictionary(group => group.Key, group => group.First());
+                .ToDictionary(group => group.Key, group => MergeMovements(group));
 
             var replacementMovementByDay = movementRows
                 .Where(item => string.Equals(item.ReplacementOperatorCodigoFJ, codigoFJ.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -1037,7 +1091,7 @@ namespace TeamOps.UI.Services
                 })
                 .ToList();
 
-            var attendanceByDay = BuildAttendanceDaySummaries(latestScheduleByDay, presentRows, latestTodokeByDay, primaryMovementByDay);
+            var attendanceByDay = BuildAttendanceDaySummaries(latestScheduleByDay, presentRows, latestTodokeByDay, primaryMovementByDay, operatorInfo.ShiftName);
             var metrics = BuildPresenceMetrics(attendanceByDay.Values, presentRows, latestTodokeByDay.Values, followUpCount);
             var production = BuildProductionSummary(
                 operatorInfo,
@@ -1192,22 +1246,22 @@ namespace TeamOps.UI.Services
             var scheduledDays = dayListWithoutSunday.Count;
             var scheduledDaysWithSunday = dayList.Count;
             var effectivePresenceDays = dayListWithoutSunday.Count(item => item.CountsTowardPresence);
-            var effectivePresenceDaysWithSunday = dayList.Count(item => item.CountsTowardPresence);
+
             var coveredDays = dayListWithoutSunday.Count(item => item.CountsTowardCoverage);
             var yukyuDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.Yukyu);
             var faltaDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.Falta);
-            var lateDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.Late);
-            var earlyLeaveDays = dayList.Count(item => item.StatusKey == AttendanceStatusKeys.EarlyLeave);
+            var lateDays = dayList.Count(item => item.Late);
+            var earlyLeaveDays = dayList.Count(item => item.Early);
             var pendingTodokeCount = todokes.Count(item => !item.Validated);
             var absencesWithoutSunday = dayListWithoutSunday.Count(item => item.StatusKey == AttendanceStatusKeys.Falta);
             var absencesWithSunday = faltaDays;
 
-            var presencePercent = scheduledDays <= 0
-                ? 0
-                : Math.Round((effectivePresenceDays / (double)scheduledDays) * 100d, 1);
-            var presencePercentWithSunday = scheduledDaysWithSunday <= 0
-                ? 0
-                : Math.Round((effectivePresenceDaysWithSunday / (double)scheduledDaysWithSunday) * 100d, 1);
+            var expected = dayList.Sum(item => item.Minutes.Expected);
+            var worked = dayList.Sum(item => item.Minutes.Worked);
+            var expectedRegular = dayListWithoutSunday.Sum(item => item.Minutes.Expected);
+            var workedRegular = dayListWithoutSunday.Sum(item => item.Minutes.Worked);
+            var presencePercent = AttendanceMinutes.Percent(workedRegular, expectedRegular);
+            var presencePercentWithSunday = AttendanceMinutes.Percent(worked, expected);
 
             var coveragePercent = scheduledDays <= 0
                 ? 0
@@ -1229,7 +1283,14 @@ namespace TeamOps.UI.Services
                 absencesWithoutSunday,
                 absencesWithSunday,
                 presencePercent,
-                presencePercentWithSunday);
+                presencePercentWithSunday)
+            {
+                ExpectedMinutes = expected, WorkedMinutes = worked,
+                ActualMinutes = dayList.Where(d => d.CountsTowardPresence).Sum(d => d.Minutes.Worked),
+                RegularExpectedMinutes = expectedRegular, RegularWorkedMinutes = workedRegular,
+                PartialMinutes = dayList.Where(d => d.Late || d.Early)
+                    .Sum(d => d.Minutes.Expected - d.Minutes.Worked)
+            };
         }
 
         private static OperatorPresenceOvertimeMetrics BuildOvertimeMetrics(
@@ -1261,7 +1322,8 @@ namespace TeamOps.UI.Services
                 schedules.TryGetValue(day, out var schedule);
                 todokes.TryGetValue(day, out var todoke);
                 movements.TryGetValue(day, out var movement);
-                var presenceWindow = ResolvePresenceWindowForOvertime(date, op.ShiftName, presenceEvents);
+                var shift = string.IsNullOrWhiteSpace(schedule?.ScheduledShift) ? op.ShiftName : schedule.ScheduledShift;
+                var presenceWindow = ResolvePresenceWindowForOvertime(date, shift, presenceEvents);
                 var presence = presenceWindow.Presence;
                 var hasHaidaiAssignment = IsScheduledDay(schedule);
 
@@ -1314,7 +1376,7 @@ namespace TeamOps.UI.Services
                 }
 
                 if (date > today && daily.IsHolidayWork) projectedHolidayMinutes += daily.ShukkinMinutes;
-                if (date >= currentMonthStart && date <= currentMonthEnd && date.Date <= today.Date && daily.IsHolidayWork && daily.ShukkinMinutes > 0)
+                if (date >= currentMonthStart && date <= currentMonthEnd && date.Date <= today.Date && daily.IsHolidayWork && daily.ShukkinMinutes > 0 && (presence != null || movement != null))
                 {
                     holidayWorkDays++;
                     holidayWorkMinutes += daily.ShukkinMinutes;
@@ -1473,7 +1535,7 @@ namespace TeamOps.UI.Services
                 return false;
             }
 
-            if (isHolidayWork)
+            if (isHolidayWork && hasPresence)
             {
                 reason = "explicit_shukkin";
                 return true;
@@ -1550,15 +1612,17 @@ namespace TeamOps.UI.Services
         {
             var presence = presenceWindow.Presence;
             var hasSchedule = IsScheduledDay(schedule);
-            var isLate = statusKey == AttendanceStatusKeys.Late;
-            var isEarlyLeave = statusKey == AttendanceStatusKeys.EarlyLeave;
-            var actualEnd = ResolveActualEndForOvertime(date, op.ShiftName, presenceWindow, movement);
-            var allowFallback = ShouldAllowFullShiftFallback(date, op.ShiftName, presenceWindow, hasSchedule, isLate, isEarlyLeave);
+            var isLate = statusKey == AttendanceStatusKeys.Late || movement?.Events.Any(e => e.MovementType == "late") == true;
+            var earlyEvent = movement?.Events.FirstOrDefault(e => e.MovementType == "early_leave");
+            var isEarlyLeave = statusKey == AttendanceStatusKeys.EarlyLeave || earlyEvent != null;
+            var shift = string.IsNullOrWhiteSpace(schedule?.ScheduledShift) ? op.ShiftName : schedule.ScheduledShift;
+            var actualEnd = ResolveActualEndForOvertime(date, shift, presenceWindow, earlyEvent ?? movement);
+            var allowFallback = ShouldAllowFullShiftFallback(date, shift, presenceWindow, hasSchedule, isLate, isEarlyLeave);
             var audit = OvertimeRuleCalculator.Calculate(new OvertimeCalculationInput(
                 op.CodigoFJ,
                 op.Name,
                 date.Date,
-                op.ShiftName,
+                shift,
                 hasSchedule,
                 schedule?.IsHolidayWork == true,
                 statusKey,
@@ -2007,7 +2071,7 @@ namespace TeamOps.UI.Services
             IReadOnlyDictionary<string, OperatorManagerScheduleRow> latestScheduleByDay,
             IReadOnlyDictionary<string, OperatorManagerPresenceRow> presences,
             IReadOnlyDictionary<string, OperatorManagerTodokeRow> todokes,
-            IReadOnlyDictionary<string, OperatorManagerMovementRow> movements)
+            IReadOnlyDictionary<string, OperatorManagerMovementRow> movements, string shiftName)
         {
             var allDays = latestScheduleByDay.Keys
                 .Concat(presences.Keys)
@@ -2028,11 +2092,35 @@ namespace TeamOps.UI.Services
                 var area = !string.IsNullOrWhiteSpace(schedule?.AssignmentCode)
                     ? schedule.AssignmentCode
                     : movement?.AssignmentCode ?? string.Empty;
-                var countsAsScheduled = IsScheduledDay(schedule) || statusKey == AttendanceStatusKeys.Falta;
-                var countsTowardPresence = countsAsScheduled && statusKey != AttendanceStatusKeys.Falta
-                    && statusKey != AttendanceStatusKeys.Late
-                    && statusKey != AttendanceStatusKeys.EarlyLeave;
-                var countsTowardCoverage = countsAsScheduled && statusKey != AttendanceStatusKeys.Falta;
+                var date = DateTime.ParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                var scheduled = IsScheduledDay(schedule) || statusKey == AttendanceStatusKeys.Falta;
+                var countsTowardCoverage = scheduled && statusKey != AttendanceStatusKeys.Falta;
+                var events = movement?.Events ?? [];
+                var late = statusKey == AttendanceStatusKeys.Late || events.Any(e => e.MovementType == "late");
+                var early = statusKey == AttendanceStatusKeys.EarlyLeave || events.Any(e => e.MovementType == "early_leave");
+                var minutes = default(AttendanceMinutes);
+                var actualShift = string.IsNullOrWhiteSpace(schedule?.ScheduledShift) ? shiftName : schedule.ScheduledShift;
+                if (scheduled && OvertimeRuleCalculator.TryResolveShiftWindow(actualShift, date, out var window))
+                {
+                    DateTime? Moment(OperatorManagerMovementRow e)
+                    {
+                        var stamp = ParseMovementMoment(day, e.EventTime, e.EventDateTime);
+                        return stamp < window.ScheduledStart && window.ShiftKind == OvertimeShiftKind.Yakin
+                            && stamp.Value.TimeOfDay < window.ZangyouEnd.TimeOfDay ? stamp.Value.AddDays(1) : stamp;
+                    }
+                    var arrival = events.Where(e => e.MovementType == "late").Select(Moment).Max();
+                    var departure = events.Where(e => e.MovementType == "early_leave").Select(Moment).Min();
+                    var end = window.ZangyouEnd < DateTime.Now ? window.ZangyouEnd : DateTime.Now;
+                    minutes = AttendanceMinutes.Calculate(window.ScheduledStart, end, arrival, departure,
+                        AttendanceSchedule.Breaks(window), !countsTowardCoverage || (late && !arrival.HasValue)
+                            || (early && !departure.HasValue));
+                }
+                var countsAsScheduled = scheduled && date <= DateTime.Today && (date < DateTime.Today || minutes.Expected > 0);
+                var confirmed = presence != null || late || early;
+                if (scheduled && !confirmed && statusKey != AttendanceStatusKeys.Yukyu)
+                    minutes = minutes with { Worked = 0 };
+                var countsTowardPresence = countsAsScheduled && countsTowardCoverage && statusKey != AttendanceStatusKeys.Yukyu
+                    && confirmed;
 
                 map[day] = new OperatorManagerAttendanceDaySummary(
                     day,
@@ -2041,7 +2129,7 @@ namespace TeamOps.UI.Services
                     area,
                     countsAsScheduled,
                     countsTowardPresence,
-                    countsTowardCoverage);
+                    countsTowardCoverage, minutes, late, early);
             }
 
             return map;
@@ -2236,6 +2324,8 @@ namespace TeamOps.UI.Services
 
         private sealed class OperatorManagerScheduleRow
         {
+            public int SectorId { get; set; }
+            public string ScheduledShift { get; set; } = "";
             public string OperatorCodigoFJ { get; set; } = string.Empty;
             public string Day { get; set; } = string.Empty;
             public int ShiftId { get; set; }
@@ -2284,8 +2374,16 @@ namespace TeamOps.UI.Services
             public bool Validated { get; set; }
         }
 
+        private static OperatorManagerMovementRow MergeMovements(IEnumerable<OperatorManagerMovementRow> rows)
+        {
+            var primary = rows.First();
+            primary.Events = rows.ToArray();
+            return primary;
+        }
+
         private sealed class OperatorManagerMovementRow
         {
+            public OperatorManagerMovementRow[] Events { get; set; } = [];
             public string OperatorCodigoFJ { get; set; } = string.Empty;
             public string Day { get; set; } = string.Empty;
             public string MovementType { get; set; } = string.Empty;
@@ -2309,7 +2407,7 @@ namespace TeamOps.UI.Services
             string Area,
             bool CountsAsScheduled,
             bool CountsTowardPresence,
-            bool CountsTowardCoverage);
+            bool CountsTowardCoverage, AttendanceMinutes Minutes, bool Late, bool Early);
 
         private sealed record OperatorPresenceOvertimeMetrics(
             double CurrentMonthOvertimeHours,
@@ -2437,7 +2535,7 @@ namespace TeamOps.UI.Services
         int SectorId,
         int GroupId,
         string Status,
-        string Search);
+        string Search, int LocalId = 0);
 
     public sealed record OperatorPresenceReportPayload(
         string StartDateIso,
@@ -2509,7 +2607,15 @@ namespace TeamOps.UI.Services
         string OvertimePlusSundaysLabel,
         string LastStatus,
         string LastDateIso,
-        string LastArea);
+        string LastArea)
+    {
+        public double ActualMinutes { get; init; }
+        public double ExpectedMinutes { get; init; }
+        public double WorkedMinutes { get; init; }
+        public double RegularExpectedMinutes { get; init; }
+        public double RegularWorkedMinutes { get; init; }
+        public double PartialMinutes { get; init; }
+    }
 
     public sealed record OperatorPresenceOvertimeRankingItem(
         int Rank,
@@ -2599,7 +2705,15 @@ namespace TeamOps.UI.Services
         int AbsencesWithoutSunday,
         int AbsencesWithSunday,
         double PresencePercentWithoutSunday,
-        double PresencePercentWithSunday);
+        double PresencePercentWithSunday)
+    {
+        public double ActualMinutes { get; init; }
+        public double ExpectedMinutes { get; init; }
+        public double WorkedMinutes { get; init; }
+        public double RegularExpectedMinutes { get; init; }
+        public double RegularWorkedMinutes { get; init; }
+        public double PartialMinutes { get; init; }
+    }
 
     public sealed record OperatorManagerMasterCardSummary(
         int TotalCount,

@@ -1,0 +1,14 @@
+CREATE TABLE IF NOT EXISTS AplDhLots (
+    SectorId INTEGER NOT NULL REFERENCES Sectors(Id),
+    Batch TEXT NOT NULL COLLATE NOCASE,
+    Lot TEXT NOT NULL COLLATE NOCASE,
+    Pass TEXT NOT NULL,
+    RawLine TEXT NOT NULL,
+    ImportedUtc TEXT NOT NULL,
+    PRIMARY KEY (SectorId, Batch, Lot, Pass)
+);
+CREATE TABLE IF NOT EXISTS AplDhImports (
+    SectorId INTEGER PRIMARY KEY REFERENCES Sectors(Id),
+    Digest TEXT NOT NULL,
+    ImportedUtc TEXT NOT NULL
+);

@@ -26,6 +26,9 @@ public sealed class DashboardAccessService(SqliteConnectionFactory factory)
         var availability = new SectorModuleAvailabilityService(factory);
         var scopes = DashboardResourceCatalog.All.Select(r => r.Module).Distinct()
             .ToDictionary(module => module, module => availability.Filter(module, candidates).OrderBy(id => id).ToArray());
+        var dhCode = System.Configuration.ConfigurationManager.AppSettings["AplDhSectorCode"];
+        var dhSector = string.IsNullOrWhiteSpace(dhCode) ? 0 : conn.QuerySingleOrDefault<int>(
+            "SELECT Id FROM Sectors WHERE IsActive=1 AND Code=@code COLLATE NOCASE", new { code = dhCode.Trim() });
         return DashboardResourceCatalog.All.Select(resource =>
         {
             var permission = AdministrativeAccessPolicy.GetOverride(context, resource.Module, resource.Action)
@@ -36,6 +39,9 @@ public sealed class DashboardAccessService(SqliteConnectionFactory factory)
                 && (!resource.RequiresOperationalIdentity || hasOperationalIdentity)
                 && (DashboardResourceCatalog.IsGlobal(resource.Module) || administrativeIdentity
                     || validContext && scopes[resource.Module].Length > 0);
+            if (resource.Key == "aplDh")
+                return new DashboardResourceAccess(resource.ButtonId, resource.Key, resource.Route, available && scopes[resource.Module].Contains(dhSector),
+                    false, available && scopes[resource.Module].Contains(dhSector) ? [dhSector] : []);
             return new DashboardResourceAccess(resource.ButtonId, resource.Key, resource.Route, available,
                 DashboardResourceCatalog.IsCommon(resource.Module), available ? scopes[resource.Module] : []);
         }).ToArray();
@@ -54,6 +60,8 @@ public sealed class DashboardAccessService(SqliteConnectionFactory factory)
     public bool CanUseRoute(int userId, string route, int? selectedSectorId, bool hasOperationalIdentity)
     {
         var resource = DashboardResourceCatalog.All.FirstOrDefault(item => item.Route == route);
+        if (resource?.Key == "aplDh")
+            return hasOperationalIdentity && new Services.AplDhService(factory, userId, selectedSectorId).Sector(PermissionActions.View) > 0;
         return resource != null && (!resource.RequiresOperationalIdentity || hasOperationalIdentity)
             && CanOpen(userId, resource.Module, resource.Action, selectedSectorId);
     }

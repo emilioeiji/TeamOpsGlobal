@@ -181,12 +181,12 @@ function syncFilteredOperators() {
         const shiftOk = !shiftId || Number(operator.shiftId) === shiftId;
         return sectorOk && shiftOk;
     });
-    const witnesses = state.operators.filter(operator => {
-        const shiftOk = !shiftId || Number(operator.shiftId) === shiftId;
-        const sectorOk = !sectorId || Number(operator.sectorId) === sectorId;
-        const leaderOk = Boolean(operator.isLeader);
-        return shiftOk && sectorOk && leaderOk;
-    });
+    const query = document.getElementById("witnessSearch").value.trim().toLowerCase();
+    const eligible = filtered.filter(op => [op.namePt, op.nameJp, op.codigoFJ].join(" ").toLowerCase().includes(query));
+    const witnesses = [...new Map(eligible.map(op => [op.codigoFJ.toUpperCase(), op])).values()]
+        .sort((a, b) => Number(b.isLeader) - Number(a.isLeader)
+            || localize(a.namePt, a.nameJp).localeCompare(localize(b.namePt, b.nameJp), state.locale)
+            || a.codigoFJ.localeCompare(b.codigoFJ));
     const filteredLocals = state.locals.filter(local => {
         return !sectorId || Number(local.sectorId) === sectorId;
     });
@@ -268,7 +268,7 @@ function fillOperatorSelect(id, items, placeholder) {
     const options = [`<option value="">${escapeHtml(placeholder)}</option>`];
 
     for (const item of items) {
-        options.push(`<option value="${escapeHtml(item.codigoFJ)}">${escapeHtml(localize(item.namePt, item.nameJp))}</option>`);
+        options.push(`<option value="${escapeHtml(item.codigoFJ)}">${escapeHtml(localize(item.namePt, item.nameJp))}${id === "cmbWitness" ? " · " + escapeHtml(item.codigoFJ) : ""}</option>`);
     }
 
     select.innerHTML = options.join("");
@@ -334,3 +334,5 @@ function escapeHtml(value) {
         .replaceAll(">", "&gt;")
         .replaceAll("\"", "&quot;");
 }
+
+document.getElementById("witnessSearch").addEventListener("input", syncFilteredOperators);

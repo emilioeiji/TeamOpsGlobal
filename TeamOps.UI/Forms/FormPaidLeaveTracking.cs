@@ -194,8 +194,10 @@ namespace TeamOps.UI.Forms
 
         private void SendPermissions()
         {
+            using var connection = _factory.CreateOpenConnection();
             var json = JsonSerializer.Serialize(new
             {
+                shifts = connection.Query("SELECT Id AS id, COALESCE(NULLIF(NamePt,''),NameJp) AS name FROM Shifts ORDER BY Id"),
                 type = "paidleave_permissions",
                 canCreate = _authorization.IsAllowed(_currentUser.Id, PermissionActions.Create),
                 canEdit = _authorization.IsAllowed(_currentUser.Id, PermissionActions.Edit),

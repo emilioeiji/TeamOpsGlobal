@@ -14,6 +14,7 @@
       <p class="subtitle">Analise historica por operador, setor, turno, grupo, maquina e periodo.</p>
     </div>
     <div class="hero-actions">
+      <button id="btnAplDh" type="button" hidden>APL-DH</button>
       <button id="btnExportCsv" type="button">CSV</button>
       <button id="btnExportExcel" type="button">Excel</button>
       <button id="btnPrint" type="button">Imprimir</button>
@@ -25,6 +26,7 @@
       <div class="grid">
         <label>Data inicial<input id="startDate" type="date"></label>
         <label>Data final<input id="endDate" type="date"></label>
+        <label>Linha / ライン<select id="lineCode"></select></label>
         <label>Setor<select id="sectorId"></select></label>
         <label>Local<select id="localId"></select></label>
         <label>Turno<select id="shiftId"></select></label>

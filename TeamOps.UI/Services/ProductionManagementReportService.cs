@@ -35,7 +35,7 @@ namespace TeamOps.UI.Services
         public ProductionManagementInitPayload GetInitialPayload()
         {
             using var conn = _factory.CreateOpenConnection();
-            new HaidaiModuleService(_factory).RefreshSectorTopology();
+
 
             return new ProductionManagementInitPayload(
                 QueryLookup(conn, "Shifts").ToList(),
@@ -60,7 +60,7 @@ namespace TeamOps.UI.Services
                             Id,
                             COALESCE(SectorId, 0) AS SectorId,
                             COALESCE(LocalId, 0) AS LocalId,
-                            COALESCE(MachineCode, '') AS MachineCode,
+                            COALESCE(MachineCode, '') AS MachineCode, COALESCE(LineCode, '') AS LineCode,
                             COALESCE(NamePt, '') AS NamePt,
                             COALESCE(NULLIF(NameJp, ''), NamePt, '') AS NameJp
                         FROM Machines
@@ -97,10 +97,11 @@ namespace TeamOps.UI.Services
                 (start, end) = (end, start);
             }
 
+            filter = filter with { StartDateIso = start.ToString("yyyy-MM-dd"), EndDateIso = end.ToString("yyyy-MM-dd") };
             DemandSector(filter.SectorId);
 
             using var conn = _factory.CreateOpenConnection();
-            new HaidaiModuleService(_factory).RefreshSectorTopology();
+
 
             var shifts = conn.Query<LookupRow>(
                 "SELECT Id, COALESCE(NamePt, '') AS NamePt, COALESCE(NULLIF(NameJp, ''), NamePt, '') AS NameJp FROM Shifts ORDER BY Id;")
@@ -122,6 +123,12 @@ namespace TeamOps.UI.Services
                     {
                         var dashboard = _analytics.BuildDashboard(new ProductionDashboardFilter
                         {
+                            ManagementDayOnly = true,
+                            AuthorizedSectorIds = _authorizedSectorIds,
+                            GroupId = filter.GroupId,
+                            OperatorCode = filter.OperatorCode ?? "",
+                            LineCode = filter.LineCode,
+                            PartCode = filter.PartCode ?? "",
                             Date = day,
                             ShiftId = shift.Id,
                             SectorId = sectorId,
@@ -150,11 +157,28 @@ namespace TeamOps.UI.Services
             var scheduleByOperator = scheduleRows
                 .GroupBy(item => item.OperatorCodigoFJ, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.OrdinalIgnoreCase);
-            var presenceRows = LoadPresenceRows(conn, start, end, operators.Select(item => item.CodigoFJ).ToArray()).ToList();
-            var presenceByOperator = BuildPresenceByOperator(presenceRows, scheduleByOperator, start, end);
+            var attendance = new OperatorManagerReportService(_factory, _authorizedSectorIds)
+                .GetPresenceReport(new(start.ToString("yyyy-MM-dd"), end.ToString("yyyy-MM-dd"),
+                    filter.ShiftId, filter.SectorId, filter.GroupId, "", "", filter.LocalId));
+            var presenceByOperator = attendance.Rows.ToDictionary(row => row.CodigoFJ, row => new PresenceAccumulator
+            {
+                ScheduledDays = row.ScheduledDaysWithSunday,
+                PresentDays = row.ScheduledDaysWithSunday - row.AbsencesWithSunday,
+                WorkedHours = row.ActualMinutes / 60,
+                OvertimeHours = row.RealizedOvertimeHours + row.HolidayWorkHours,
+                WorkedSundays = row.WorkedSundays,
+                PresencePercent = row.PresencePercentWithSunday
+            }, StringComparer.OrdinalIgnoreCase);
             loadPresenceWatch.Stop();
 
             var buildChartsWatch = Stopwatch.StartNew();
+            if (filter.LocalId > 0) operators.RemoveAll(op => !scheduleByOperator.ContainsKey(op.CodigoFJ));
+            if (filter.MachineId > 0 || filter.LineCode.Length > 0 || !string.IsNullOrWhiteSpace(filter.PartCode))
+            {
+                var participants = dailyDashboards.SelectMany(d => d.Dashboard.OperatorRanking)
+                    .Select(r => r.OperatorCodigoFJ).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                operators.RemoveAll(op => !participants.Contains(op.CodigoFJ));
+            }
             var operatorRows = BuildOperatorRows(operators, dailyDashboards, presenceByOperator, scheduleByOperator, filter).ToList();
             var machineRows = BuildMachineRows(dailyDashboards, filter).ToList();
             var sectorRows = BuildSectorRows(dailyDashboards).ToList();
@@ -259,12 +283,18 @@ namespace TeamOps.UI.Services
                     LEFT JOIN Sectors sec ON sec.Id = o.SectorId
                     LEFT JOIN Groups g ON g.Id = o.GroupId
                     WHERE (@OnlyActive = 0 OR COALESCE(o.Status, 1) = 1)
-                      AND o.SectorId IN @AuthorizedSectorIds
-                      AND (@ShiftId <= 0 OR o.ShiftId = @ShiftId)
-                      AND (@SectorId <= 0 OR o.SectorId = @SectorId)
+                      AND ((o.SectorId IN @AuthorizedSectorIds AND (@SectorId <= 0 OR o.SectorId=@SectorId)
+                            AND (@ShiftId <= 0 OR o.ShiftId=@ShiftId))
+                        OR EXISTS (SELECT 1 FROM HaidaiAssignments a
+                            WHERE a.OperatorCodigoFJ=o.CodigoFJ AND a.SectorId IN @AuthorizedSectorIds
+                            AND (@SectorId<=0 OR a.SectorId=@SectorId) AND (@ShiftId<=0 OR a.ShiftId=@ShiftId)
+                            AND a.ScheduleDate BETWEEN @ScopeStart AND @ScopeEnd
+                            AND (o.OperatorType='Relief' COLLATE NOCASE OR o.SectorId=a.SectorId)))
                       AND (@GroupId <= 0 OR o.GroupId = @GroupId)
                       AND (@OperatorCode = '' OR o.CodigoFJ = @OperatorCode)
-                      AND (@LeaderCode = '' OR o.CodigoFJ = @LeaderCode OR COALESCE(o.IsLeader, 0) = 1)
+                      AND (@LeaderCode = '' OR EXISTS (SELECT 1 FROM Operators leader
+                           WHERE leader.CodigoFJ=@LeaderCode AND leader.IsLeader=1 AND leader.GroupId=o.GroupId
+                             AND leader.SectorId=o.SectorId AND leader.ShiftId=o.ShiftId))
                     ORDER BY o.NameRomanji, o.CodigoFJ;",
                 new
                 {
@@ -274,33 +304,8 @@ namespace TeamOps.UI.Services
                     filter.GroupId,
                     OperatorCode = filter.OperatorCode ?? string.Empty,
                     LeaderCode = filter.LeaderCode ?? string.Empty,
+                    ScopeStart = filter.StartDateIso, ScopeEnd = filter.EndDateIso,
                     AuthorizedSectorIds = authorizedSectorIds
-                });
-        }
-
-        private static IEnumerable<PresenceRow> LoadPresenceRows(System.Data.IDbConnection conn, DateTime start, DateTime end, string[] operatorCodes)
-        {
-            if (operatorCodes.Length == 0)
-            {
-                return Array.Empty<PresenceRow>();
-            }
-
-            return conn.Query<PresenceRow>(
-                @"
-                    SELECT
-                        CodigoFJ,
-                        date(Date) AS Day,
-                        MIN(Date) AS FirstPresence,
-                        MAX(Date) AS LastPresence
-                    FROM OperatorPresence
-                    WHERE CodigoFJ IN @OperatorCodes
-                      AND date(Date) BETWEEN date(@Start) AND date(@End)
-                    GROUP BY CodigoFJ, date(Date);",
-                new
-                {
-                    OperatorCodes = operatorCodes,
-                    Start = start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    End = end.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
                 });
         }
 
@@ -344,59 +349,6 @@ namespace TeamOps.UI.Services
         {
             if (sectorId > 0 && !_authorizedSectorIds.Contains(sectorId))
                 throw new UnauthorizedAccessException("Setor fora do escopo autorizado.");
-        }
-
-        private static Dictionary<string, PresenceAccumulator> BuildPresenceByOperator(
-            IEnumerable<PresenceRow> rows,
-            IReadOnlyDictionary<string, List<ScheduleRow>> scheduleByOperator,
-            DateTime start,
-            DateTime end)
-        {
-            var map = new Dictionary<string, PresenceAccumulator>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in rows)
-            {
-                if (!map.TryGetValue(row.CodigoFJ, out var acc))
-                {
-                    acc = new PresenceAccumulator();
-                    map[row.CodigoFJ] = acc;
-                }
-
-                acc.PresentDays++;
-                var first = ParseDateTime(row.FirstPresence);
-                var last = ParseDateTime(row.LastPresence);
-                if (first.HasValue && last.HasValue && last.Value > first.Value)
-                {
-                    acc.WorkedHours += Math.Max(0, (last.Value - first.Value).TotalHours);
-                    acc.OvertimeHours += Math.Max(0, (last.Value - first.Value).TotalHours - 8d);
-                }
-
-                if (ParseDate(row.Day, start).DayOfWeek == DayOfWeek.Sunday)
-                {
-                    acc.WorkedSundays++;
-                }
-            }
-
-            foreach (var code in scheduleByOperator.Keys)
-            {
-                if (!map.ContainsKey(code))
-                {
-                    map[code] = new PresenceAccumulator();
-                }
-            }
-
-            var periodDays = Math.Max(1, (end.Date - start.Date).Days + 1);
-            foreach (var pair in map)
-            {
-                var acc = pair.Value;
-                var scheduledDays = scheduleByOperator.TryGetValue(pair.Key, out var schedules)
-                    ? schedules.Select(item => item.Day).Distinct(StringComparer.OrdinalIgnoreCase).Count()
-                    : 0;
-                var denominator = scheduledDays > 0 ? scheduledDays : periodDays;
-                acc.ScheduledDays = denominator;
-                acc.PresencePercent = Math.Round((acc.PresentDays / (double)Math.Max(1, denominator)) * 100d, 1);
-            }
-
-            return map;
         }
 
         private static IEnumerable<ProductionManagementOperatorRow> BuildOperatorRows(
@@ -457,7 +409,7 @@ namespace TeamOps.UI.Services
                     Math.Round(presence.WorkedHours, 1),
                     Math.Round(presence.OvertimeHours, 1),
                     presence.WorkedSundays,
-                    Math.Round(presence.PresencePercent, 1),
+                    Math.Round(presence.PresencePercent, 2),
                     Math.Max(0, presence.ScheduledDays - presence.PresentDays),
                     0));
             }
@@ -485,7 +437,7 @@ namespace TeamOps.UI.Services
                 .Select(group =>
                 {
                     var first = group.First();
-                    var total = group.Sum(item => item.TotalMinutes);
+                    var total = group.Sum(item => item.ProductionDenominatorMinutes);
                     var running = group.Sum(item => item.RunningMinutes);
                     var stopped = group.Sum(item => item.StoppedMinutes + item.InactiveMinutes + item.ErrorMinutes);
                     return new ProductionManagementMachineRow(
@@ -507,22 +459,19 @@ namespace TeamOps.UI.Services
 
         private static IEnumerable<ProductionManagementSectorRow> BuildSectorRows(IReadOnlyList<ProductionDashboardSnapshot> dashboards)
         {
-            return dashboards
-                .SelectMany(snapshot => snapshot.Dashboard.Areas)
-                .GroupBy(area => $"{area.SectorId}|{area.SectorNamePt}", StringComparer.OrdinalIgnoreCase)
+            var operatorCounts = dashboards.SelectMany(snapshot => snapshot.Dashboard.Areas)
+                .GroupBy(area => area.SectorId ?? 0)
+                .ToDictionary(group => group.Key, group => group.Sum(area => area.ScheduledOperatorCount));
+            return dashboards.SelectMany(snapshot => snapshot.Dashboard.Machines)
+                .GroupBy(machine => machine.SectorId ?? 0)
                 .Select(group =>
                 {
-                    var total = group.Sum(item => item.TotalMinutes);
+                    var total = group.Sum(item => item.ProductionDenominatorMinutes);
                     var production = group.Sum(item => item.RunningMinutes);
-                    return new ProductionManagementSectorRow(
-                        group.First().SectorId ?? 0,
-                        string.IsNullOrWhiteSpace(group.First().SectorNamePt) ? "-" : group.First().SectorNamePt,
-                        Math.Round(production, 1),
-                        Math.Round(total, 1),
-                        total <= 0 ? 0 : Math.Round((production / total) * 100d, 1),
-                        group.Sum(item => item.ScheduledOperatorCount),
-                        group.Sum(item => item.MachineCount),
-                        Average(group.Select(item => item.ProductionPercent)));
+                    var percent = total <= 0 ? 0 : Math.Round(production * 100d / total, 1);
+                    return new ProductionManagementSectorRow(group.Key, group.First().SectorNamePt,
+                        Math.Round(production, 1), Math.Round(total, 1), percent,
+                        operatorCounts.GetValueOrDefault(group.Key), group.Select(m => m.MachineId).Distinct().Count(), percent);
                 })
                 .OrderByDescending(item => item.Production)
                 .ToList();
@@ -535,11 +484,18 @@ namespace TeamOps.UI.Services
                 .OrderBy(group => group.Key)
                 .Select(group => new ProductionManagementShiftTrendPoint(
                     group.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    Average(group.Where(item => !IsNightShift(item.Shift.NamePt, item.Shift.NameJp)).Select(item => item.Dashboard.ProductionPercent)),
-                    Average(group.Where(item => IsNightShift(item.Shift.NamePt, item.Shift.NameJp)).Select(item => item.Dashboard.ProductionPercent))))
+                    ShiftRate(group.Where(item => !IsNightShift(item.Shift.NamePt, item.Shift.NameJp))),
+                    ShiftRate(group.Where(item => IsNightShift(item.Shift.NamePt, item.Shift.NameJp)))))
                 .ToList();
 
             return new ProductionManagementShiftComparison(points);
+        }
+
+        private static double ShiftRate(IEnumerable<ProductionDashboardSnapshot> snapshots)
+        {
+            var machines = snapshots.SelectMany(s => s.Dashboard.Machines).ToList();
+            var available = machines.Sum(m => m.ProductionDenominatorMinutes);
+            return available > 0 ? Math.Round(100 * machines.Sum(m => m.RunningMinutes) / available, 1) : 0;
         }
 
         private static bool IsNightShift(string namePt, string nameJp)
@@ -577,7 +533,7 @@ namespace TeamOps.UI.Services
                 .Select(group =>
                 {
                     var production = group.Sum(item => item.Dashboard.Machines.Sum(machine => machine.RunningMinutes));
-                    var meta = group.Sum(item => item.Dashboard.Machines.Sum(machine => machine.TotalMinutes));
+                    var meta = group.Sum(item => item.Dashboard.Machines.Sum(machine => machine.ProductionDenominatorMinutes));
                     return new ProductionManagementDailyTrend(
                         group.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                         Math.Round(production, 1),
@@ -626,7 +582,7 @@ namespace TeamOps.UI.Services
                 Math.Round(production, 1),
                 Math.Round(meta, 1),
                 meta <= 0 ? 0 : Math.Round((production / meta) * 100d, 1),
-                Average(machines.Select(item => item.Kadouritsu)),
+                meta <= 0 ? 0 : Math.Round(production * 100d / meta, 1),
                 operators.Count,
                 machines.Count,
                 Math.Round(operators.Sum(item => item.WorkedHours), 1),
@@ -700,13 +656,6 @@ namespace TeamOps.UI.Services
                 : fallback.Date;
         }
 
-        private static DateTime? ParseDateTime(string value)
-        {
-            return DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
-                ? parsed
-                : null;
-        }
-
         private static void LogAudit(System.Data.IDbConnection conn, string userFj, ProductionManagementReportFilter filter, int count, long elapsedMs)
         {
             try
@@ -765,14 +714,6 @@ namespace TeamOps.UI.Services
             public string GroupNameJp { get; set; } = string.Empty;
         }
 
-        private sealed class PresenceRow
-        {
-            public string CodigoFJ { get; set; } = string.Empty;
-            public string Day { get; set; } = string.Empty;
-            public string FirstPresence { get; set; } = string.Empty;
-            public string LastPresence { get; set; } = string.Empty;
-        }
-
         private sealed class ScheduleRow
         {
             public string OperatorCodigoFJ { get; set; } = string.Empty;
@@ -804,7 +745,8 @@ namespace TeamOps.UI.Services
         string PartCode,
         string LeaderCode,
         bool OnlyActive,
-        bool OnlyProduction);
+        bool OnlyProduction,
+        string LineCode = "");
 
     public sealed record ProductionManagementInitPayload(
         IReadOnlyList<ProductionManagementLookupItem> Shifts,
@@ -836,6 +778,7 @@ namespace TeamOps.UI.Services
         public int SectorId { get; set; }
         public int LocalId { get; set; }
         public string MachineCode { get; set; } = string.Empty;
+        public string LineCode { get; set; } = string.Empty;
         public string NamePt { get; set; } = string.Empty;
         public string NameJp { get; set; } = string.Empty;
     }

@@ -70,7 +70,7 @@ namespace TeamOps.UI.Forms
             core.Navigate("https://app/index.html");
         }
 
-        private void WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        private async void WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             try
             {
@@ -146,7 +146,7 @@ namespace TeamOps.UI.Forms
                         break;
 
                     case "export_html":
-                        ExportHtml(root);
+                        await ExportHtmlAsync(root);
                         break;
 
                     case "preview_html":
@@ -160,6 +160,7 @@ namespace TeamOps.UI.Forms
             }
             catch (Exception ex)
             {
+                if (IsDisposed) return;
                 PostJson(new
                 {
                     type = "error",
@@ -171,7 +172,8 @@ namespace TeamOps.UI.Forms
         private void SendInit()
         {
             _authorization.Demand(_currentUser.Id, ModuleCodes.Haidai, PermissionActions.View);
-            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds;
+            var authorizedSectorIds = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null).AuthorizedSectorIds;
+            var editable = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null, PermissionActions.Edit).AuthorizedSectorIds;
             var defaultSectorId = Program.CurrentSession?.SelectedSectorId
                 ?? (authorizedSectorIds.Contains(_currentOperator.SectorId)
                     ? _currentOperator.SectorId
@@ -207,7 +209,7 @@ namespace TeamOps.UI.Forms
                     shifts = init.Shifts.Select(item => new { id = item.Id, name = item.Name }),
                     sectors = init.Sectors
                         .Where(item => authorizedSectorIds.Contains(item.Id))
-                        .Select(item => new { id = item.Id, name = item.Name }),
+                        .Select(item => new { id = item.Id, name = item.Name, canEdit = editable.Contains(item.Id) }),
                     locals = init.Locals
                         .Where(item => authorizedSectorIds.Contains(item.SectorId))
                         .Select(item => new
@@ -254,7 +256,7 @@ namespace TeamOps.UI.Forms
                 month,
                 shiftId,
                 sectorId,
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null).AuthorizedSectorIds);
 
             PostJson(new
             {
@@ -287,7 +289,7 @@ namespace TeamOps.UI.Forms
                                 isTrainee = cell.IsTrainee,
                                 isLineupActive = cell.IsLineupActive,
                                 isHolidayWork = cell.IsHolidayWork,
-                                status = cell.Status
+                                status = cell.Status, sourceSectorId = cell.SourceSectorId, isRelief = cell.IsRelief, revision = cell.Revision
                             })
                         })
                     })
@@ -313,14 +315,14 @@ namespace TeamOps.UI.Forms
                 date,
                 shiftId,
                 sectorId,
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null).AuthorizedSectorIds);
 
             PostJson(new
             {
                 type = "board",
                 data = new
                 {
-                    dateIso = board.DateIso,
+                    dateIso = board.DateIso, lineLeaders = board.LineLeaders,
                     shiftId = board.ShiftId,
                     sectorId = board.SectorId,
                     summary = new
@@ -413,15 +415,18 @@ namespace TeamOps.UI.Forms
                         operatorCodigoFJ,
                         day,
                         ReadString(item, "assignmentCode"),
-                        ReadBool(item, "isHolidayWork")));
+                        ReadBool(item, "isHolidayWork"),
+                        item.TryGetProperty("targetLocalId", out var target) ? target.GetInt32() : 0,
+                        item.TryGetProperty("revision", out var revision) ? revision.GetString() : null));
                 }
             }
 
             _service.SaveMonthlyPlan(
                 new HaidaiMonthlySaveRequest(year, month, shiftId, sectorId, cells),
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null, PermissionActions.Edit).AuthorizedSectorIds);
             SendMonthlyPlan(year, month, shiftId, sectorId);
             SendBoard(ReadDate(root, "selectedDate"), shiftId, sectorId);
+            PostJson(new { type = "month_saved", sectorId });
             PostNotify(L("Plano mensal salvo.", "Monthly plan saved."));
         }
 
@@ -447,10 +452,11 @@ namespace TeamOps.UI.Forms
                     ReadString(root, "notes"),
                     ReadBool(root, "isHolidayWork"),
                     ReadBool(root, "applyPairToMonth")),
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds);
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null).AuthorizedSectorIds);
 
             SendBoard(date, shiftId, sectorId);
             SendMonthlyPlan(date.Year, date.Month, shiftId, sectorId);
+            PostJson(new { type = "day_saved", sectorId });
             PostNotify(
                 ReadBool(root, "applyPairToMonth")
                     ? L("Escala salva e dupla fixada no mes.", "Assignment saved and pair fixed for the month.")
@@ -551,19 +557,20 @@ namespace TeamOps.UI.Forms
             PostNotify(L("Movimento removido com sucesso.", "Movement removed."));
         }
 
-        private void ExportHtml(JsonElement root)
+        private async Task ExportHtmlAsync(JsonElement root)
         {
             var sectorId = ReadInt(root, "sectorId");
             Demand(PermissionActions.Export, sectorId);
             var displaySettings = ReadDisplaySettings(root, sectorId);
             PersistDisplaySettingsWhenAllowed(displaySettings, sectorId);
-            var result = _service.ExportSector(
-                ReadDate(root, "date"),
-                sectorId,
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
-                displaySettings,
-                shiftId: ReadNullableInt(root, "shiftId"),
-                locale: Program.CurrentLocale);
+            var date = ReadDate(root, "date");
+            var shift = ReadNullableInt(root, "shiftId");
+            var locale = Program.CurrentLocale;
+            var result = await Task.Run(() => new HaidaiModuleService(_factory).ExportSector(
+                date, sectorId,
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null, PermissionActions.Export).AuthorizedSectorIds,
+                displaySettings, shiftId: shift, locale: locale));
+            if (IsDisposed) return;
 
             PostJson(new
             {
@@ -587,7 +594,7 @@ namespace TeamOps.UI.Forms
                 ReadDate(root, "date"),
                 ReadInt(root, "shiftId"),
                 sectorId,
-                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, Program.CurrentSession?.SelectedSectorId).AuthorizedSectorIds,
+                _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai, null).AuthorizedSectorIds,
                 displaySettings,
                 Program.CurrentLocale);
 
@@ -649,7 +656,7 @@ namespace TeamOps.UI.Forms
         private void Demand(string action, int sectorId)
         {
             var sectors = _authorization.GetModuleContext(_currentUser.Id, ModuleCodes.Haidai,
-                Program.CurrentSession?.SelectedSectorId, action).AuthorizedSectorIds;
+                null, action).AuthorizedSectorIds;
             if (!sectors.Contains(sectorId))
                 throw new UnauthorizedAccessException(L("Setor fora do escopo autorizado.", "許可された範囲外のセクターです。"));
         }

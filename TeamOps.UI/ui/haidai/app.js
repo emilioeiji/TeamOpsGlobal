@@ -29,7 +29,22 @@ window.chrome?.webview?.addEventListener("message", event => {
         return;
     }
 
+    const data = payload.data;
+    if (["month_plan", "board", "display_settings"].includes(payload.type)) {
+        if (data.sectorId !== Number(document.getElementById("sectorPicker").value)) return;
+        if (data.shiftId && data.shiftId !== Number(document.getElementById("shiftPicker").value)) return;
+        if (data.monthIso && data.monthIso !== document.getElementById("monthPicker").value) return;
+        const month = getSelectedMonth();
+        if (data.dateIso && data.dateIso !== buildSelectedDateIso(month.year, month.month, state.selectedDay)) return;
+    }
     switch (payload.type) {
+        case "day_saved":
+            state.detailDirty = false;
+            if (state.pendingSector && payload.sectorId === state.monthPlan?.sectorId) switchSector(state.pendingSector);
+            break;
+        case "month_saved":
+            if (state.pendingSector && payload.sectorId === state.monthPlan?.sectorId) switchSector(state.pendingSector);
+            break;
         case "init":
             hydrateInit(payload.data || {});
             refreshContext(false);
@@ -54,6 +69,8 @@ window.chrome?.webview?.addEventListener("message", event => {
             hideLoading();
             break;
         case "error":
+            state.pendingSector = null;
+            document.querySelector("main").inert = false;
             hideLoading();
             showNotice(payload.message || "Erro inesperado.", "error");
             break;
@@ -69,9 +86,37 @@ function bindEvents() {
     document.getElementById("monthPicker").addEventListener("change", () => refreshContext(false));
     document.getElementById("dayPicker").addEventListener("change", onDayChanged);
     document.getElementById("shiftPicker").addEventListener("change", () => refreshContext(false));
-    document.getElementById("sectorPicker").addEventListener("change", () => {
-        post({ action: "load_display_settings", sectorId: Number(document.getElementById("sectorPicker").value || 0) });
-        refreshContext(false);
+    document.getElementById("sectorPicker").addEventListener("change", event => {
+        const next = Number(event.target.value);
+        if (state.monthPlan && (state.detailDirty || changedCells().length)) {
+            event.target.value = state.monthPlan.sectorId;
+            const dialog = document.getElementById("sectorDialog");
+            dialog.returnValue = "cancel";
+            dialog.onclose = () => {
+                if (dialog.returnValue === "discard") switchSector(next);
+                if (dialog.returnValue === "save") {
+                    if (state.detailDirty && changedCells().length) {
+                        showNotice("Salve ou descarte a edição diária antes da troca. / 日別編集を確認してください。", "warning");
+                        return;
+                    }
+                    state.pendingSector = next;
+                    document.querySelector("main").inert = true;
+                    if (state.detailDirty) saveDetail(document.getElementById("selectedDetailHost"));
+                    else saveMonthPlan();
+                }
+            };
+            dialog.showModal();
+        } else switchSector(next);
+    });
+    document.getElementById("plannerTable").addEventListener("dblclick", event => {
+        const cell = event.target.closest("[data-relief]");
+        if (cell) chooseRelief(cell);
+    });
+    document.getElementById("plannerTable").addEventListener("keydown", event => {
+        if (event.key === "F2" && event.target.hasAttribute("data-relief")) {
+            event.preventDefault();
+            chooseRelief(event.target);
+        }
     });
 
     document.getElementById("plannerTable").addEventListener("focusin", event => {
@@ -103,10 +148,12 @@ function bindEvents() {
 
     document.getElementById("plannerTable").addEventListener("paste", handlePlannerPaste);
 
-    document.getElementById("selectedDetailHost").addEventListener("click", event => {
+    const details = document.getElementById("selectedDetailHost");
+    details.addEventListener("input", () => { state.detailDirty = true; });
+    document.getElementById("movementLog").addEventListener("click", event => {
         const movementButton = event.target.closest("[data-movement-action]");
         if (movementButton) {
-            const container = event.currentTarget;
+            const container = details;
             const movementId = Number(movementButton.dataset.movementId || 0);
             const movementAction = movementButton.dataset.movementAction;
             if (movementAction === "edit") {
@@ -120,6 +167,8 @@ function bindEvents() {
             }
         }
 
+    });
+    details.addEventListener("click", event => {
         const button = event.target.closest("[data-row-action]");
         if (!button) {
             return;
@@ -234,12 +283,15 @@ function hydrateInit(data) {
 
 function hydrateMonthPlan(data) {
     state.monthPlan = data;
+    document.getElementById("btnSaveMonth").disabled = !state.sectors.find(s => s.id === data.sectorId)?.canEdit;
     syncDayPicker(data.days || []);
     renderPlanner(data);
 }
 
 function hydrateBoard(data) {
     state.board = data;
+    document.getElementById("movementLog").hidden = true;
+    setText("lineLeaders", data.lineLeaders?.length ? "GL · " + data.lineLeaders.join(" · ") : "");
 
     setText("sumOperators", data.summary?.operatorCount ?? 0);
     setText("sumAssigned", data.summary?.assignedCount ?? 0);
@@ -309,14 +361,71 @@ function refreshBoard() {
     });
 }
 
+function switchSector(next) {
+    state.pendingSector = null;
+    document.querySelector("main").inert = false;
+    document.getElementById("sectorPicker").value = next;
+    state.monthPlan = state.board = null;
+    state.detailDirty = false;
+    document.getElementById("movementLog").hidden = true;
+    state.selectedOperatorCodigoFJ = "";
+    for (const id of ["plannerTable","selectedDetailHost","dayOverviewHost","areaTotalsHost","lineLeaders"]) {
+        document.getElementById(id).replaceChildren();
+    }
+    document.querySelectorAll(".summary-card strong").forEach(node => node.textContent = "—");
+    post({ action: "load_display_settings", sectorId: next });
+    refreshContext(false);
+}
+
+function chooseRelief(cell) {
+    const op = state.operators.find(item => item.codigoFJ === cell.dataset.op);
+    if (!op || !state.monthPlan) return;
+    const allowed = state.sectors.filter(s => s.canEdit && [op.sectorId, ...op.linkedSectorIds].includes(s.id));
+    if (![state.monthPlan.sectorId, Number(cell.dataset.source)].every(id => allowed.some(s => s.id === id))) return;
+    const dialog = document.getElementById("reliefDialog");
+    const picker = dialog.querySelector("select");
+    picker.replaceChildren();
+    for (const sector of allowed) {
+        const group = document.createElement("optgroup");
+        group.label = sector.name;
+        for (const local of state.locals.filter(l => l.sectorId === sector.id)) {
+            group.append(new Option(local.shortCode + " · " + local.name, local.id));
+        }
+        if (group.children.length) picker.append(group);
+    }
+    dialog.returnValue = "cancel";
+    dialog.onclose = () => {
+        if (dialog.returnValue !== "apply" || !cell.isConnected) return;
+        const local = state.locals.find(l => l.id === Number(picker.value));
+        if (!local) return;
+        const destination = allowed.find(s => s.id === local.sectorId).name + " / " + local.shortCode;
+        if (cell.value && !confirm(`${op.name} · ${cell.value} → ${destination} · Transferir? / 変更しますか？`)) return;
+        cell.dataset.target = local.id;
+        cell.readOnly = true;
+        cell.value = destination;
+        cell.title = destination;
+    };
+    dialog.showModal();
+}
+
+function changedCells() {
+    return [...document.querySelectorAll(".plan-cell")].filter(input => input.dataset.target ||
+        input.value !== input.defaultValue || input.dataset.isHolidayWork !== input.dataset.originalHolidayWork);
+}
+
 function saveMonthPlan() {
     const month = getSelectedMonth();
-    const cells = Array.from(document.querySelectorAll(".plan-cell"))
-        .filter(input => input.value !== input.defaultValue || input.dataset.isHolidayWork !== input.dataset.originalHolidayWork)
+    const plan = state.monthPlan;
+    if (!plan || plan.sectorId !== Number(document.getElementById("sectorPicker").value)
+        || plan.shiftId !== Number(document.getElementById("shiftPicker").value)
+        || plan.monthIso !== document.getElementById("monthPicker").value) return;
+    const cells = changedCells()
         .map(input => ({
         operatorCodigoFJ: input.dataset.op,
         day: Number(input.dataset.day || 0),
-        assignmentCode: String(input.value || "").trim().toUpperCase(),
+        revision: input.dataset.revision,
+        targetLocalId: Number(input.dataset.target || 0),
+        assignmentCode: state.locals.find(l => l.id === Number(input.dataset.target))?.shortCode ?? String(input.value || "").trim().toUpperCase(),
         isHolidayWork: input.dataset.isHolidayWork === "true"
     }));
 
@@ -396,9 +505,15 @@ function renderPlanner(plan) {
         const operators = sortMonthOperatorsForSelectedDay(group.operators || []);
         const rows = operators.map(operator => {
             const cells = (operator.cells || []).map(cell => {
-                const value = escapeAttr(cell.assignmentCode || "");
+                const external = cell.isRelief && cell.sourceSectorId && cell.sourceSectorId !== plan.sectorId;
+                const sector = state.sectors.find(s => s.id === cell.sourceSectorId);
+                const code = cell.assignmentCode || "";
+                const value = escapeAttr(external && sector && code && !code.toUpperCase().startsWith(sector.name.toUpperCase())
+                    ? sector.name + " / " + code : code);
+                const locked = external || !state.sectors.find(s => s.id === plan.sectorId)?.canEdit;
+                const relief = cell.isRelief ? `data-relief data-revision="${cell.revision}" data-source="${cell.sourceSectorId || plan.sectorId}" title="${value} · F2 / Relief"` : "";
                 const classes = buildPlanCellClasses(cell.assignmentCode || "", cell.status || "", cell.isHolidayWork);
-                return `<td class="day-cell"><input class="plan-cell ${classes}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-original-holiday-work="${cell.isHolidayWork ? "true" : "false"}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
+                return `<td class="day-cell"><input ${relief} ${locked ? "readonly" : ""} class="plan-cell ${classes} ${external ? "external" : ""}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-original-holiday-work="${cell.isHolidayWork ? "true" : "false"}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
             }).join("");
 
             return `
@@ -437,6 +552,7 @@ function renderPlanner(plan) {
 
 function renderDetail() {
     const host = document.getElementById("selectedDetailHost");
+    state.detailDirty = false;
     const row = getSelectedBoardRow();
 
     if (!row) {
@@ -483,6 +599,8 @@ function renderDetail() {
     }
 
     const movementHistory = renderMovementHistory(row);
+    const selectedCell = document.querySelector(`.plan-cell[data-op="${cssEscape(row.codigoFJ)}"][data-day="${state.selectedDay}"]`);
+    host.inert = !state.sectors.find(s => s.id === sectorId)?.canEdit || Boolean(selectedCell?.classList.contains("external"));
 
     host.dataset.op = row.codigoFJ;
     host.innerHTML = `
@@ -497,7 +615,6 @@ function renderDetail() {
         </div>
 
         ${detailNotes.length ? `<div class="detail-note">${escapeHtml(detailNotes.join(" | "))}</div>` : ""}
-        ${movementHistory}
 
         <div class="detail-grid">
             <label class="detail-field">
@@ -543,6 +660,15 @@ function renderDetail() {
             ${row.isLineupActive === false ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="restore">Voltar para linha</button>` : ""}
             ${row.exceptionMotiveId ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="clear">Voltar normal</button>` : ""}
         </div>
+    `;
+    const log = document.getElementById("movementLog");
+    log.hidden = !movementHistory;
+    log.inert = host.inert;
+    log.innerHTML = `
+        ${movementHistory ? `<h3>Timeline / 時系列</h3><ol class="timeline">${[...row.movements]
+            .sort((a,b) => String(a.eventDateTime).localeCompare(String(b.eventDateTime)))
+            .map(m => `<li>${escapeHtml(m.eventTime)} · ${escapeHtml(movementTypeLabel(m.movementType))}</li>`).join("")}</ol>
+            <h3>Histórico / 履歴</h3>${movementHistory}` : ""}
     `;
 }
 
@@ -667,7 +793,7 @@ function handlePlannerPaste(event) {
             }
 
             const targetInput = document.querySelector(`.plan-cell[data-op="${cssEscape(targetRow.codigoFJ)}"][data-day="${targetDay}"]`);
-            if (!targetInput) {
+            if (!targetInput || targetInput.readOnly) {
                 return;
             }
 

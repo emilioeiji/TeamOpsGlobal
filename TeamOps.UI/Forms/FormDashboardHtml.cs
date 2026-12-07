@@ -236,6 +236,13 @@ namespace TeamOps.UI.Forms
                         ));
                     break;
 
+                case "open:apldh":
+                    if (new TeamOps.Data.Services.AplDhService(_factory, _user.Id, Program.CurrentSession?.SelectedSectorId)
+                        .Sector(PermissionActions.View) > 0)
+                        OpenDialog(() => new AplDhForm(_factory, _user, false));
+                    else ShowAccessDeniedAsync();
+                    break;
+
                 case "open:production":
                     if (!CanOpen(ModuleCodes.Production))
                         ShowAccessDeniedAsync();
