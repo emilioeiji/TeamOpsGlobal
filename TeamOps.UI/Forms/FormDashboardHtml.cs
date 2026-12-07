@@ -246,6 +246,10 @@ namespace TeamOps.UI.Forms
                 case "open:production":
                     if (!CanOpen(ModuleCodes.Production))
                         ShowAccessDeniedAsync();
+                    else if (Program.CurrentSession?.SelectedSectorId is int selectedProductionSector &&
+                             new TeamOps.Data.Services.AplDhService(_factory, _user.Id, selectedProductionSector)
+                                 .Sector(PermissionActions.View) == selectedProductionSector)
+                        OpenDialog(() => new AplDhForm(_factory, _user, false));
                     else
                         OpenDialog(() => new HTMLFormProductionMonitor(
                             _factory,

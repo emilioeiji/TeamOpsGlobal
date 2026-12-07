@@ -26,8 +26,8 @@ public sealed class DashboardAccessService(SqliteConnectionFactory factory)
         var availability = new SectorModuleAvailabilityService(factory);
         var scopes = DashboardResourceCatalog.All.Select(r => r.Module).Distinct()
             .ToDictionary(module => module, module => availability.Filter(module, candidates).OrderBy(id => id).ToArray());
-        var dhCode = System.Configuration.ConfigurationManager.AppSettings["AplDhSectorCode"];
-        var dhSector = string.IsNullOrWhiteSpace(dhCode) ? 0 : conn.QuerySingleOrDefault<int>(
+        var dhCode = Services.DhOptions.EffectiveSectorCode;
+        var dhSector = conn.QuerySingleOrDefault<int>(
             "SELECT Id FROM Sectors WHERE IsActive=1 AND Code=@code COLLATE NOCASE", new { code = dhCode.Trim() });
         return DashboardResourceCatalog.All.Select(resource =>
         {

@@ -10,6 +10,25 @@ namespace TeamOps.Tests;
 
 public sealed class DashboardSectorAccessTests
 {
+    [Fact]
+    public void AplMonitorDefaultsToAplAndRespectsSectorAndExplicitDisable()
+    {
+        using var db = new DatabaseTestContext();
+        var user = CreateUser(db, "MANAGER");
+        var apl = Sector(db, "APL");
+        var dad = Sector(db, "DAD");
+        var access = new DashboardAccessService(db.Factory);
+        var tile = access.DescribeResources(user, null, true).Single(r => r.Key == "aplDh");
+        Assert.True(tile.Available);
+        Assert.Equal(apl, Assert.Single(tile.Sectors));
+        Assert.True(access.CanUseRoute(user, "open:apldh", apl, true));
+        Assert.False(access.CanUseRoute(user, "open:apldh", dad, true));
+        Assert.False(access.CanUseRoute(CreateUser(db, "GL", "DAD"), "open:apldh", null, true));
+        Override(db, apl, ModuleCodes.Production, false);
+        Assert.False(access.CanUseRoute(user, "open:apldh", apl, true));
+        Assert.False(access.DescribeResources(user, null, true).Single(r => r.Key == "aplDh").Available);
+    }
+
     [Theory]
     [InlineData("GL", "DAD")]
     [InlineData("OP", "IAS")]

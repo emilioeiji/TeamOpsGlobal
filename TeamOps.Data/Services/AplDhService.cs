@@ -11,10 +11,13 @@ namespace TeamOps.Data.Services;
 public sealed record DhOptions(string Directory, string FileName, string SectorCode, string Event,
     int OperatorIndex, TimeOnly DayStart, TimeOnly NightStart)
 {
+    public static string EffectiveSectorCode =>
+        ConfigurationManager.AppSettings["AplDhSectorCode"]?.Trim() is { Length: > 0 } code ? code : "APL";
+
     public static DhOptions Load()
     {
         string Get(string key, string fallback = "") => ConfigurationManager.AppSettings["AplDh" + key]?.Trim() ?? fallback;
-        return new(Get("Directory"), Get("FileName", "dh.dat"), Get("SectorCode"), Get("BatuakeEvent"),
+        return new(Get("Directory"), Get("FileName", "dh.dat"), EffectiveSectorCode, Get("BatuakeEvent"),
             int.TryParse(Get("BatuakeOperatorIndex"), out var index) ? index : -1,
             TimeOnly.ParseExact(Get("DayStart", "08:35"), "HH:mm"), TimeOnly.ParseExact(Get("NightStart", "20:35"), "HH:mm"));
     }
@@ -40,8 +43,7 @@ public sealed class AplDhService(SqliteConnectionFactory factory, int userId, in
     {
         var scope = new AuthorizationService(factory).GetModuleContext(userId, ModuleCodes.Production, selectedSector, action);
         using var conn = factory.CreateOpenConnection();
-        var code = ConfigurationManager.AppSettings["AplDhSectorCode"]?.Trim();
-        if (string.IsNullOrEmpty(code)) return 0;
+        var code = DhOptions.EffectiveSectorCode;
         return conn.QuerySingleOrDefault<int>("SELECT Id FROM Sectors WHERE Code=@code COLLATE NOCASE AND IsActive=1 AND Id IN @ids",
             new { code, ids = scope.AuthorizedSectorIds });
     }

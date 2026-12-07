@@ -29,7 +29,7 @@ A migração 18, incorporada em TeamOps.Data.dll, cria AplDhLots e AplDhImports.
 Mescle as chaves de TeamOps.UI/App.config na configuração ativa, preservando os caminhos e valores locais.
 
 - AttendanceBreaksHirukin e AttendanceBreaksYakin começam vazias. Informe intervalos reais HH:mm-HH:mm separados por vírgula. Sem horários configurados não há desconto automático de pausas.
-- AplDhDirectory recebe a pasta local ou UNC. AplDhFileName começa com dh.dat. AplDhSectorCode vazio mantém o monitor oculto. Configure o código cadastrado e confira a permissão de produção.
+- AplDhDirectory recebe a pasta local ou UNC. AplDhFileName começa com dh.dat. AplDhSectorCode ausente ou vazio usa APL. A produção desse setor fica disponível por padrão, respeitando bloqueios explícitos e permissões do perfil. Ao selecionar APL, o botão Produção abre diretamente o monitor APL-DH.
 - AplDhDayStart e AplDhNightStart começam em 08:35 e 20:35.
 - AplDhBatuakeEvent e AplDhBatuakeOperatorIndex ficam vazias até confirmar o evento Rack, OvenIn ou OvenOut e o índice do responsável entre 18, 22, 25 e 28. Até lá Batuake fica sem contagem.
 
@@ -43,6 +43,7 @@ Compilação Debug da solução com .NET 9 e destino Windows 7.0, zero erros e z
 
 ### Arquivos para substituição ou inclusão
 
+- ui/production-monitor/index.html
 - TeamOps.UI.exe
 - TeamOps.UI.dll
 - TeamOps.UI.deps.json
