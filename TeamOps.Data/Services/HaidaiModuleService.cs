@@ -1944,7 +1944,7 @@ namespace TeamOps.UI.Services
                     target = new HaidaiShiftLink(alternate.Id, alternate.Localized(japanese), available ? alternateFile : null);
                 }
                 var file = BuildExportFileName(sector.Name, shift.Name);
-                documents.Add((new HaidaiPublishedBoard(file, sector.Id, shift.Id, board.DateIso, board.Summary.AssignedCount),
+                documents.Add((HaidaiPublishedBoard.FromBoard(file, board),
                     HaidaiHtmlRenderer.Render(sector.Localized(japanese), shift.Localized(japanese), board,
                         displaySettings, assetRoot, locale, target, published: true)));
             }
@@ -1959,7 +1959,7 @@ namespace TeamOps.UI.Services
                 generatedFiles.Add(fullPath);
             }
             HaidaiPublication.WriteIndex(exportDirectory, sectors, shifts, BuildExportFileName,
-                documents.Select(document => document.Board).ToArray(), japanese);
+                documents.Select(document => document.Board).ToArray(), japanese, assetRoot);
             generatedFiles.Add(Path.Combine(exportDirectory, HaidaiPublication.IndexFile));
             return new HaidaiExportResult(exportDirectory, generatedFiles);
         }

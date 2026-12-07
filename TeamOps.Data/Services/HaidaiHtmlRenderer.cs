@@ -27,6 +27,27 @@ public sealed class HaidaiDisplaySettings
 
 public static class HaidaiHtmlRenderer
 {
+    internal static HaidaiBoardRow[] Leaders(HaidaiBoardPayload board) =>
+        board.Groups.SelectMany(group => group.Rows)
+            .Where(row => row.IsLeader && row.IsLineupActive && row.LocalId.HasValue && row.ExceptionMotiveId is not (1 or 2))
+            .OrderBy(row => LeaderRank(row.ProfileCode))
+            .ThenBy(row => row.GroupName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    internal const string Theme = """
+:root{color-scheme:light;--navy:#12376e;--blue:#2563eb;--ink:#162538;--muted:#5f7188;--line:#d9e3ef;--soft:#e7efff;
+ --header:linear-gradient(135deg,#12376e 0%,#1d5eb9 100%);--photo:115px;--card:314px}
+@media(min-width:1600px){:root{--photo:125px;--card:335px}}
+@media(min-width:2200px){:root{--photo:140px;--card:440px}}
+@media(min-width:3200px){:root{--photo:150px;--card:496px}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;background:linear-gradient(180deg,#edf3fb,#f7f9fc);color:var(--ink);font-family:"Segoe UI","Yu Gothic UI",Arial,sans-serif}
+.photo{display:block;width:var(--photo);height:var(--photo);object-fit:contain;border-radius:10%;background:#edf3fb}
+a:focus-visible,button:focus-visible{outline:3px solid #e29a12;outline-offset:2px}
+""";
+
     public static string Render(
         string sectorName,
         string shiftName,
@@ -39,13 +60,7 @@ public static class HaidaiHtmlRenderer
     {
         var japanese = locale == "ja-JP";
         string L(string pt, string jp) => japanese ? jp : pt;
-        var allRows = board.Groups.SelectMany(group => group.Rows).ToList();
-        var leaders = allRows
-            .Where(row => row.IsLeader && row.IsLineupActive && row.LocalId.HasValue && row.ExceptionMotiveId is not (1 or 2))
-            .OrderBy(row => LeaderRank(row.ProfileCode))
-            .ThenBy(row => row.GroupName, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var leaders = Leaders(board);
         var trainees = board.Areas
             .SelectMany(area => area.Locations)
             .SelectMany(location => location.Operators)
@@ -62,9 +77,9 @@ public static class HaidaiHtmlRenderer
             .Select(area => E(AreaName(area, japanese))).ToArray();
         var inactiveMarkup = inactiveAreas.Length == 0 ? "" :
             $"<aside class=\"inactive-areas\"><strong>{L("Sem locais ativos", "有効な作業場所なし")}</strong><span>{string.Join(" · ", inactiveAreas)}</span></aside>";
-        var leadersMarkup = leaders.Count == 0
+        var leadersMarkup = leaders.Length == 0
             ? $"<div class=\"empty-compact\">{L("Nenhum líder escalado", "配置リーダーなし")}</div>"
-            : string.Join(Environment.NewLine, leaders.Select(row => BuildLeader(row, japanese)));
+            : string.Join(Environment.NewLine, leaders.Select(row => BuildLeader(row, japanese, assetRoot)));
         if (board.LineLeaders.Count > 0)
             leadersMarkup += $"<strong>{L("GLs da linha", "ラインGL")}</strong><div>{E(string.Join(" · ", board.LineLeaders))}</div>";
         var trainingMarkup = trainees.Count == 0
@@ -99,43 +114,45 @@ public static class HaidaiHtmlRenderer
 {{{metadata}}}
 <title>{{{E(title)}}}</title>
 <style>
-:root{color-scheme:light;--navy:#082c45;--blue:#0c5879;--ink:#102536;--muted:#425e71;--line:#c9d8e2;--soft:#edf4f7;--unit:clamp(12px,min(1vw,calc(1vh * {{{ratio.ToString("0.####", CultureInfo.InvariantCulture)}}})),44px);--gap:calc(var(--unit)*.48)}
-*{box-sizing:border-box}
-[hidden]{display:none!important}
-html,body{height:100%;margin:0;background:#dfe9ee;color:var(--ink);font-family:"Segoe UI","Yu Gothic UI",Arial,sans-serif}
+{{{Theme}}}
+:root{--unit:clamp(12px,min(1vw,calc(1vh * {{{ratio.ToString("0.####", CultureInfo.InvariantCulture)}}})),44px);--gap:calc(var(--unit)*.48)}
+html,body{height:100%}
 body{padding:var(--gap);overflow:hidden}
 .tv{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:var(--gap)}
-.top{display:flex;align-items:center;justify-content:space-between;gap:1em;padding:.5em .8em;border-radius:.6em;background:linear-gradient(125deg,var(--navy),var(--blue));color:white;font-size:var(--unit)}
-.eyebrow{font-size:.68em;font-weight:800;color:#bfe9f0;letter-spacing:.1em}
+.top{display:flex;align-items:center;justify-content:space-between;gap:1em;padding:.5em .8em;border-radius:.6em;background:var(--header);color:white;font-size:var(--unit)}
+.eyebrow{font-size:.68em;font-weight:800;color:#e7efff;letter-spacing:.1em}
 .top h1{margin:0;font-size:2em;line-height:1.08;overflow-wrap:anywhere}
 .meta,.meta nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5em}
-.meta-item{display:grid;margin-inline-end:.45em}.meta-item span{font-size:.62em;color:#d7e8ef}.meta-item time{font-size:1.04em;font-weight:800;white-space:nowrap}
+.meta-item{display:grid;margin-inline-end:.45em}.meta-item span{font-size:.62em;color:#e7efff}.meta-item time{font-size:1.04em;font-weight:800;white-space:nowrap}
 .switch{display:inline-block;padding:.52em .75em;border-radius:.45em;border:1px solid #ffffff60;background:#ffffff20;font-size:.83em;font-weight:750;color:white;text-decoration:none;white-space:nowrap}
-.switch[href]:hover,.switch[href]:focus-visible{background:#d7e8ef;color:var(--navy)}
+.switch[href]:hover,.switch[href]:focus-visible{background:#e7efff;color:var(--navy)}
 .switch[aria-disabled]{opacity:.52}
 .content{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(12em,16vw);gap:var(--gap);font-size:calc(var(--unit)*.8)}
 .area-panel,.side-card,.training{border:1px solid var(--line);border-radius:calc(var(--unit)*.55);background:white;min-width:0}
 .area-panel{min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:var(--gap);padding:var(--gap)}
 .pages{min-height:0;position:relative}
 .area-page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));align-content:start;gap:var(--gap);overflow:auto;scrollbar-gutter:stable}
-.area-card{min-width:0;border:1px solid #afc7d4;border-radius:.6em;background:#edf4f7;overflow-wrap:anywhere}
-.area-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;padding:.38em .6em;background:#d9e9f0;border-radius:.6em .6em 0 0}
+.area-card{min-width:0;border:1px solid var(--line);border-radius:.6em;background:#f7f9fc;overflow-wrap:anywhere}
+.area-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;padding:.38em .6em;background:var(--soft);border-radius:.6em .6em 0 0}
 .area-title,.location-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:.15em .55em;min-width:0}
 .area-title strong{font-size:1.48em;color:var(--navy)}.area-title small,.location-head small{font-size:.78em;color:var(--muted);font-weight:650}
 .count{min-width:1.8em;padding:.15em .35em;border-radius:2em;text-align:center;background:var(--blue);color:white;font-weight:850}
-.locations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18em),1fr));gap:.4em;padding:.4em}
-.location{min-width:0;container-type:inline-size;padding:.48em;border:1px solid #bbd0dc;border-radius:.45em;background:white}
+.locations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--card) + 1.5em)),1fr));gap:.4em;padding:.4em}
+@media(max-width:1550px){:root{--gap:4px}.locations{grid-template-columns:minmax(0,1fr)}}
+.location{min-width:0;padding:.48em;border:1px solid var(--line);border-radius:.45em;background:white}
 .location-head{margin-bottom:.35em;color:var(--blue)}.location-head strong{font-size:clamp(18px,1.28vw,54px);line-height:1.12}
-.operator-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:.3em}
-.operator{min-width:0;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.45em;padding:.35em .4em;border:1px solid #d4e0e6;border-radius:.4em;background:#f6fafc}
-.operator.trainee{background:#fff4d7;border-color:#e9c56e}.operator.leader{background:#e6f3f5;border-color:#9bc6cf}
-.photo{width:2.45em;height:2.45em;border-radius:50%;object-fit:cover;background:#dce6eb}
-.operator-name{font-size:clamp(16px,1.15vw,49px);font-weight:850;line-height:1.12;overflow-wrap:normal;word-break:normal}
-.sparse .operator-name{font-size:clamp(18px,min(7.5cqw,1.75vw),68px)}
-.light-turn .sparse .operator-name{font-size:clamp(22px,min(10cqw,2.6vw),100px)}
-.light-turn .sparse .operator{padding:.5em}
-.light-turn .sparse .photo{width:2.45em;height:2.45em}
-.operator-note{margin-top:.15em;font-size:.76em;font-weight:650;color:var(--muted);overflow-wrap:anywhere}
+.operator-grid{display:grid;grid-template-columns:repeat(auto-fill,min(100%,var(--card)));gap:min(var(--gap),12px);justify-content:start}
+.operator{display:grid;grid-template-columns:var(--photo) minmax(0,1fr);align-items:center;gap:var(--gap);padding:min(var(--gap),10px);border:1px solid var(--line);border-radius:.65em;background:#f7f9fc;min-width:0}
+.operator.leader{background:var(--soft);border-color:#a6c3fc}
+.operator.trainee{background:#fff4d9;border-color:#ecc26a}
+.operator-copy{min-width:0;font-size:clamp(15px,.8vw,25px);line-height:1.2}
+.operator-name,.operator-note,.secondary,.identity{display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;-webkit-line-clamp:2;height:2.4em}
+.operator-name{font-size:1.12em;font-weight:750}
+.secondary,.identity{height:1.2em;-webkit-line-clamp:1;font-size:.86em;color:var(--muted)}
+.identity{color:var(--navy);font-weight:700;font-variant-numeric:tabular-nums;margin:.15em 0}
+.operator-note{font-size:.83em;font-weight:600;color:#455b78}
+.operator:focus-visible{outline:3px solid var(--blue)}
+.location-head{min-height:clamp(24px,1.75vw,68px)}
 .location-empty{padding:.42em .55em;border-radius:.3em;background:#fff0cd;color:#784900;font-size:1em;font-weight:750}
 .inactive-areas{display:flex;flex-wrap:wrap;gap:.15em .75em;padding:.32em .55em;background:var(--soft);color:var(--muted);border-radius:.35em;max-height:5em;overflow:auto;overflow-wrap:anywhere;font-size:.88em}
 .empty-state{grid-column:1/-1;margin:.5em;color:var(--muted);font-size:1.25em}
@@ -146,9 +163,9 @@ body{padding:var(--gap);overflow:hidden}
 .leaders{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;max-height:100%;padding:.5em;overflow:hidden}
 .panel-title{margin:0;font-size:1em;color:var(--navy);overflow-wrap:anywhere}
 .leader-list{min-height:0;display:grid;align-content:start;gap:.3em;overflow:auto;margin-top:.3em}
-.leader{padding:.3em .4em;border:1px solid var(--line);border-radius:.35em;background:#f8fbfc;overflow-wrap:anywhere}
+.leader-list>.leader{display:grid;justify-items:center;gap:.35em;text-align:center;padding:.3em .4em;border:1px solid var(--line);border-radius:.35em;background:#f7f9fc;overflow-wrap:anywhere}
 .leader strong{display:block;font-size:.99em}.leader strong + span{color:var(--muted);font-size:.78em}
-.role{display:inline-block;margin-right:.35em;padding:.1em .3em;border-radius:.3em;background:#cce6e1;color:#075f53;font-size:.75em}
+.role{display:inline-block;margin-right:.35em;padding:.1em .3em;border-radius:.3em;background:#e7f7ee;color:#075f53;font-size:.75em}
 .training{display:flex;align-items:center;justify-content:space-between;gap:.6em;padding:.35em .6em;font-size:calc(var(--unit)*.79)}
 .training-list{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .55em;min-width:0;max-height:7vh;overflow:auto}
 .training-item{padding:.2em .45em;border-radius:.4em;background:#fff3d1;border:1px solid #e4c46e;font-size:.86em;overflow-wrap:anywhere}
@@ -214,8 +231,8 @@ body{padding:var(--gap);overflow:hidden}
 
   const rebuild = () => {
     const width = host.clientWidth;
-    const unit = parseFloat(getComputedStyle(document.querySelector('.content')).fontSize);
-    const columns = Math.max(1, Math.min(4, cards.length + 1, Math.floor(width / (unit * 26))));
+    const cardWidth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--card'));
+    const columns = Math.max(1, Math.min(4, cards.length, Math.floor(width / (cardWidth * 2.15))));
     control.hidden = false;
     host.replaceChildren();
     pages = [];
@@ -232,9 +249,8 @@ body{padding:var(--gap);overflow:hidden}
     let page = addPage();
     for (const source of cards) {
       const card = source.cloneNode(true);
-      const locations = Number(card.dataset.locations || 0);
       const operators = Number(card.dataset.operators || 0);
-      const span = Math.min(columns, cards.length === 1 ? columns : Math.max(1, locations, Math.ceil(operators / 8)));
+      const span = Math.min(columns, cards.length === 1 ? columns : Math.max(1, Math.ceil(operators / 12)));
       card.style.gridColumn = 'span ' + span;
       page.appendChild(card);
       if (page.childElementCount > 1 && page.scrollHeight > page.clientHeight + 1) {
@@ -323,16 +339,33 @@ body{padding:var(--gap);overflow:hidden}
     {
         var classes = "operator" + (row.IsTrainee ? " trainee" : "") + (row.IsLeader ? " leader" : "");
         var notes = new List<string>();
-        if (row.IsLeader) notes.Add(Role(row.ProfileCode));
         if (row.IsTrainee) notes.Add(japanese ? "研修" : "Treino");
         if (!row.CountsTowardKousu) notes.Add(japanese ? "工数に含めない" : "Não conta kousu");
         if (!string.IsNullOrWhiteSpace(row.MovementSummary)) notes.Add(row.MovementSummary);
-        var note = notes.Count == 0 ? string.Empty : $"<div class=\"operator-note\">{E(string.Join(" • ", notes))}</div>";
-        return $"<article class=\"{classes}\"><img class=\"photo\" src=\"{PhotoDataUri(assetRoot, row.CodigoFJ)}\" alt=\"\"><div class=\"operator-copy\"><div class=\"operator-name\">{E(DisplayName(row.Name, row.NameJp, japanese))}</div>{note}</div></article>";
+        if (row.ExceptionMotiveId > 0 && !string.IsNullOrWhiteSpace(row.ExceptionMotiveName)
+            && !notes.Any(text => text.Contains(row.ExceptionMotiveName, StringComparison.OrdinalIgnoreCase)))
+            notes.Add(row.ExceptionMotiveName);
+        var name = DisplayName(row.Name, row.NameJp, japanese);
+        var secondary = name == row.Name ? row.NameJp : row.Name;
+        if (secondary == name) secondary = "";
+        var note = string.Join(" • ", notes.Distinct());
+        var identity = string.IsNullOrWhiteSpace(row.ProfileCode) && !row.IsLeader
+            ? row.CodigoFJ : $"{row.CodigoFJ} · {Role(row.ProfileCode)}";
+        var full = E(string.Join(" | ", new[] { name, secondary, identity, note }.Where(v => !string.IsNullOrWhiteSpace(v))));
+        return $"""
+<article class="{classes}" data-fj="{E(row.CodigoFJ)}" tabindex="0" title="{full}" aria-label="{full}">
+ <img class="photo" src="{PhotoDataUri(assetRoot, row.CodigoFJ)}" alt="">
+ <div class="operator-copy"><div class="operator-name">{E(name)}</div><div class="secondary">{E(secondary)}</div>
+ <div class="identity">{E(identity)}</div><div class="operator-note">{E(note)}</div></div>
+</article>
+""";
     }
 
-    private static string BuildLeader(HaidaiBoardRow row, bool japanese) =>
-        $"<article class=\"leader\"><strong><span class=\"role\">{E(Role(row.ProfileCode))}</span>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong><span>{E(row.GroupName)} • {E(row.Status)}</span></article>";
+    private static string BuildLeader(HaidaiBoardRow row, bool japanese, string assetRoot) =>
+        $"""
+<article class="leader"><img class="photo" src="{PhotoDataUri(assetRoot, row.CodigoFJ)}" alt="">
+<strong><span class="role">{E(Role(row.ProfileCode))}</span>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong><span>{E(row.GroupName)} • {E(row.Status)}</span></article>
+""";
 
     private static string BuildTraining(HaidaiBoardRow row, bool japanese) =>
         $"<span class=\"training-item\"><strong>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong> • {E(string.IsNullOrWhiteSpace(row.TrainerName) ? (japanese ? "指導者未設定" : "Treinador não informado") : row.TrainerName)}</span>";

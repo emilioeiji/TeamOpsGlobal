@@ -16,8 +16,16 @@ internal sealed class HaidaiPublicationLabel
     public string Localized(bool japanese) => japanese && !string.IsNullOrWhiteSpace(NameJp) ? NameJp : Name;
 }
 
+internal sealed record HaidaiPublishedLeader(string Code, string Name, string NameJp, string Role);
+
 internal sealed record HaidaiPublishedBoard(string File, int Sector, int Shift, string Date, int? AssignedCount,
-    DateTime LastWriteUtc = default);
+    DateTime LastWriteUtc = default, HaidaiPublishedLeader[]? Leaders = null)
+{
+    internal static HaidaiPublishedBoard FromBoard(string file, HaidaiBoardPayload board) =>
+        new(file, board.SectorId, board.ShiftId, board.DateIso, board.Summary.AssignedCount,
+            Leaders: HaidaiHtmlRenderer.Leaders(board).Select(row => new HaidaiPublishedLeader(
+                row.CodigoFJ, row.Name, row.NameJp, string.IsNullOrWhiteSpace(row.ProfileCode) ? "GL" : row.ProfileCode)).ToArray());
+}
 
 internal static partial class HaidaiPublication
 {
@@ -27,7 +35,7 @@ internal static partial class HaidaiPublication
 
     internal static void WriteIndex(string directory,
         IReadOnlyList<HaidaiPublicationLabel> sectors, IReadOnlyList<HaidaiPublicationLabel> shifts,
-        Func<string, string, string> fileName, IReadOnlyList<HaidaiPublishedBoard> exported, bool japanese)
+        Func<string, string, string> fileName, IReadOnlyList<HaidaiPublishedBoard> exported, bool japanese, string assetRoot)
     {
         var knownFiles = (from sector in sectors from shift in shifts select new
         {
@@ -107,6 +115,17 @@ internal static partial class HaidaiPublication
                     links.Append($"""<span class="summary"><b>{count.Value}</b> {E(japanese ? "名配置" : count.Value == 1 ? "operador escalado" : "operadores escalados")}</span>""");
                 else
                     links.Append($"""<span class="summary unavailable">{(japanese ? "集計なし" : "Resumo indisponível")}</span>""");
+                if (board.Leaders is { Length: > 0 })
+                {
+                    links.Append("<span class=leaders>");
+                    foreach (var leader in board.Leaders)
+                    {
+                        var name = E(japanese && !string.IsNullOrWhiteSpace(leader.NameJp) ? leader.NameJp : leader.Name);
+                        var photo = HaidaiHtmlRenderer.PhotoDataUri(assetRoot, leader.Code);
+                        links.Append($"""<span class="person"><img class="photo" src="{photo}" alt=""><span><b>{E(leader.Role)}</b><span class="name" title="{name}">{name}</span></span></span>""");
+                    }
+                    links.Append("</span>");
+                }
                 links.Append("</a>");
             }
             var sectorName = E(sector.Localized(japanese));
@@ -126,18 +145,26 @@ internal static partial class HaidaiPublication
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <title>Haidai | {{heading}}</title>
             <style>
-            *{box-sizing:border-box}body{margin:0;background:#e7eff3;color:#102536;font:clamp(16px,1vw,36px)/1.4 "Segoe UI","Yu Gothic UI",sans-serif}
-            header,main{padding:clamp(18px,2.5vw,78px)}header{background:#082c45;color:white}h1,h2,p{margin:0}h1{font-size:1.8em;overflow-wrap:anywhere}
-            main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22em),1fr));gap:.8em;align-items:start}
-            section{background:white;border:1px solid #b7ccd8;border-radius:.7em;padding:.75em;min-width:0;overflow-wrap:anywhere}h2{font-size:1.35em;margin:0 0 .4em}
-            a{color:#084e70;text-decoration:none}h2 a:hover,h2 a:focus-visible{text-decoration:underline}
-            nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9em),1fr));gap:.45em}
-            nav a{display:grid;gap:.1em;padding:.45em .65em;border-radius:.45em;background:#e3f0f6}
-            nav a:hover,nav a:focus-visible{background:#084e70;color:white}
-            time,.summary,.unpublished p{font-size:.83em}.summary b{font-size:1.24em}.unpublished{background:#f2f6f8;color:#425e71}
+            {{HaidaiHtmlRenderer.Theme}}
+            body{font-size:clamp(16px,1vw,36px);line-height:1.35}
+            header,main{padding:1.25em 2vw}header{background:var(--header);color:white}
+            h1,h2,p{margin:0}header span{font-size:.85em;font-weight:700;letter-spacing:.12em;color:var(--soft)}
+            h1{font-size:1.8em}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(300px,22vw,840px)),1fr));gap:1em;grid-auto-rows:1fr}
+            section{background:white;border:1px solid var(--line);border-radius:.85em;min-width:0;overflow-wrap:anywhere;box-shadow:0 12px 32px #0f172a0d}
+            h2{padding:.55em .75em;font-size:1.35em;background:var(--soft);border-radius:.62em .62em 0 0}
+            a{color:var(--navy);text-decoration:none}h2 a:hover,h2 a:focus-visible{text-decoration:underline}
+            nav{display:grid;gap:.65em;padding:.8em;grid-auto-rows:1fr}
+            nav a{display:grid;grid-template-columns:1fr auto;align-content:start;align-items:center;gap:.2em .5em;padding:.7em;border:1px solid var(--line);border-radius:.65em}
+            nav a:hover,nav a:focus-visible{background:#f2f6ff;border-color:var(--blue)}
+            time,.summary,.unpublished p{font-size:.88em;color:var(--muted);font-variant-numeric:tabular-nums}
+            .summary,.leaders{grid-column:1/-1}.summary b{font-size:1.32em;color:var(--blue)}
+            .person{display:flex;align-items:center;gap:.8em;margin-top:.45em;border-top:1px solid var(--line);padding-top:.65em}
+            .person b{font-size:.78em;color:var(--blue)}.name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-weight:650}
+            .unpublished{background:#f7f9fc;color:var(--muted)}.unpublished h2{background:#eef2f7}.unpublished p{padding:1em}
+            @media(max-width:1550px){nav{padding:.5em}nav a{padding:.5em}.person{gap:.5em}header,main{padding:1em 1.5vw} }
             </style>
             </head>
-            <body><header><h1>Haidai — {{heading}}</h1></header><main>{{(markup.Length == 0 ? $"<p>{empty}</p>" : markup.ToString())}}</main></body>
+            <body><header><span>TEAMOPS · HAIDAI</span><h1>{{heading}}</h1></header><main>{{(markup.Length == 0 ? $"<p>{empty}</p>" : markup.ToString())}}</main></body>
             </html>
             """;
         WriteFile(catalogPath, JsonSerializer.Serialize(available));
