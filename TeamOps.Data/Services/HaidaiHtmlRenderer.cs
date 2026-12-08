@@ -27,10 +27,15 @@ public sealed class HaidaiDisplaySettings
 
 public static class HaidaiHtmlRenderer
 {
+    internal static string Duty(HaidaiBoardRow row) =>
+        HaidaiModuleService.IsLeadership(row.AssignmentCode) ? Role(row.AssignmentCode) : Role(row.ProfileCode);
+
     internal static HaidaiBoardRow[] Leaders(HaidaiBoardPayload board) =>
         board.Groups.SelectMany(group => group.Rows)
-            .Where(row => row.IsLeader && row.IsLineupActive && row.LocalId.HasValue && row.ExceptionMotiveId is not (1 or 2))
-            .OrderBy(row => LeaderRank(row.ProfileCode))
+            .Where(row => row.IsLineupActive && row.ExceptionMotiveId is not (1 or 2)
+                && (HaidaiModuleService.IsLeadership(row.AssignmentCode) || row.IsLeader && row.LocalId.HasValue))
+            .DistinctBy(row => row.CodigoFJ, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(row => LeaderRank(Duty(row)))
             .ThenBy(row => row.GroupName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -87,7 +92,7 @@ a:focus-visible,button:focus-visible{outline:3px solid #e29a12;outline-offset:2p
             : string.Join(Environment.NewLine, trainees.Select(row => BuildTraining(row, japanese)));
 
         var ratio = settings.ReferenceWidth / (double)settings.ReferenceHeight;
-        var rotationMilliseconds = settings.RotationSeconds * 1000;
+
         var date = HaidaiPublication.FormatDate(board.DateIso, japanese);
         var title = $"Haidai | {sectorName} — {shiftName} | {date}";
         var metadata = published
@@ -116,9 +121,8 @@ a:focus-visible,button:focus-visible{outline:3px solid #e29a12;outline-offset:2p
 <style>
 {{{Theme}}}
 :root{--unit:clamp(12px,min(1vw,calc(1vh * {{{ratio.ToString("0.####", CultureInfo.InvariantCulture)}}})),44px);--gap:calc(var(--unit)*.48)}
-html,body{height:100%}
-body{padding:var(--gap);overflow:hidden}
-.tv{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:var(--gap)}
+body{padding:var(--gap)}
+.tv{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:1em;padding:.5em .8em;border-radius:.6em;background:var(--header);color:white;font-size:var(--unit)}
 .eyebrow{font-size:.68em;font-weight:800;color:#e7efff;letter-spacing:.1em}
 .top h1{margin:0;font-size:2em;line-height:1.08;overflow-wrap:anywhere}
@@ -127,18 +131,17 @@ body{padding:var(--gap);overflow:hidden}
 .switch{display:inline-block;padding:.52em .75em;border-radius:.45em;border:1px solid #ffffff60;background:#ffffff20;font-size:.83em;font-weight:750;color:white;text-decoration:none;white-space:nowrap}
 .switch[href]:hover,.switch[href]:focus-visible{background:#e7efff;color:var(--navy)}
 .switch[aria-disabled]{opacity:.52}
-.content{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(12em,16vw);gap:var(--gap);font-size:calc(var(--unit)*.8)}
+.content{align-items:start;display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,16vw);gap:var(--gap);font-size:clamp(14px,calc(var(--unit)*.8),30px)}
 .area-panel,.side-card,.training{border:1px solid var(--line);border-radius:calc(var(--unit)*.55);background:white;min-width:0}
-.area-panel{min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:var(--gap);padding:var(--gap)}
-.pages{min-height:0;position:relative}
-.area-page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));align-content:start;gap:var(--gap);overflow:auto;scrollbar-gutter:stable}
+.area-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap);padding:var(--gap)}
+.areas{display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:var(--gap)}
 .area-card{min-width:0;border:1px solid var(--line);border-radius:.6em;background:#f7f9fc;overflow-wrap:anywhere}
 .area-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;padding:.38em .6em;background:var(--soft);border-radius:.6em .6em 0 0}
 .area-title,.location-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:.15em .55em;min-width:0}
 .area-title strong{font-size:1.48em;color:var(--navy)}.area-title small,.location-head small{font-size:.78em;color:var(--muted);font-weight:650}
 .count{min-width:1.8em;padding:.15em .35em;border-radius:2em;text-align:center;background:var(--blue);color:white;font-weight:850}
-.locations{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,calc(var(--card) + 1.5em)),1fr));gap:.4em;padding:.4em}
-@media(max-width:1550px){:root{--gap:4px}.locations{grid-template-columns:minmax(0,1fr)}}
+.locations{display:grid;grid-template-columns:repeat(var(--stations,1),minmax(0,1fr));gap:.4em;padding:.4em}
+@media(max-width:1550px){:root{--gap:4px}}
 .location{min-width:0;padding:.48em;border:1px solid var(--line);border-radius:.45em;background:white}
 .location-head{margin-bottom:.35em;color:var(--blue)}.location-head strong{font-size:clamp(18px,1.28vw,54px);line-height:1.12}
 .operator-grid{display:grid;grid-template-columns:repeat(auto-fill,min(100%,var(--card)));gap:min(var(--gap),12px);justify-content:start}
@@ -154,36 +157,49 @@ body{padding:var(--gap);overflow:hidden}
 .operator:focus-visible{outline:3px solid var(--blue)}
 .location-head{min-height:clamp(24px,1.75vw,68px)}
 .location-empty{padding:.42em .55em;border-radius:.3em;background:#fff0cd;color:#784900;font-size:1em;font-weight:750}
-.inactive-areas{display:flex;flex-wrap:wrap;gap:.15em .75em;padding:.32em .55em;background:var(--soft);color:var(--muted);border-radius:.35em;max-height:5em;overflow:auto;overflow-wrap:anywhere;font-size:.88em}
+.inactive-areas{display:flex;flex-wrap:wrap;gap:.15em .75em;padding:.32em .55em;background:var(--soft);color:var(--muted);border-radius:.35em;overflow-wrap:anywhere;font-size:.88em}
 .empty-state{grid-column:1/-1;margin:.5em;color:var(--muted);font-size:1.25em}
-.side{display:grid;grid-template-rows:auto minmax(0,1fr);gap:var(--gap);min-height:0;align-items:start}
+.side{display:grid;gap:var(--gap);min-height:0;align-items:start}
 .metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.3em;padding:.4em}
 .metric{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1em .3em;padding:.22em .35em;border-radius:.35em;background:var(--soft);overflow-wrap:anywhere}
 .metric strong{color:var(--blue);font-size:1.48em;line-height:1}.metric span{color:var(--muted);font-size:.8em;font-weight:700}
-.leaders{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0;max-height:100%;padding:.5em;overflow:hidden}
+.leaders{display:grid;min-height:0;padding:.5em}
 .panel-title{margin:0;font-size:1em;color:var(--navy);overflow-wrap:anywhere}
-.leader-list{min-height:0;display:grid;align-content:start;gap:.3em;overflow:auto;margin-top:.3em}
+.leader-list{min-height:0;display:grid;align-content:start;gap:.3em;margin-top:.3em}
 .leader-list>.leader{display:grid;justify-items:center;gap:.35em;text-align:center;padding:.3em .4em;border:1px solid var(--line);border-radius:.35em;background:#f7f9fc;overflow-wrap:anywhere}
 .leader strong{display:block;font-size:.99em}.leader strong + span{color:var(--muted);font-size:.78em}
 .role{display:inline-block;margin-right:.35em;padding:.1em .3em;border-radius:.3em;background:#e7f7ee;color:#075f53;font-size:.75em}
 .training{display:flex;align-items:center;justify-content:space-between;gap:.6em;padding:.35em .6em;font-size:calc(var(--unit)*.79)}
-.training-list{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .55em;min-width:0;max-height:7vh;overflow:auto}
+.training-list{display:flex;flex-wrap:wrap;align-items:center;gap:.3em .55em;min-width:0;}
 .training-item{padding:.2em .45em;border-radius:.4em;background:#fff3d1;border:1px solid #e4c46e;font-size:.86em;overflow-wrap:anywhere}
 .empty-compact{color:var(--muted);font-size:.84em}
-.page-control{display:flex;align-items:center;gap:.45em;font-weight:750;white-space:nowrap}
-.page-control button{padding:.15em .52em;border:0;border-radius:.35em;background:var(--navy);color:#fff;font:inherit;cursor:pointer}
-@media(max-width:800px),(max-height:500px){
- body{overflow:auto}.tv{height:auto;grid-template-rows:auto auto auto}.top{flex-wrap:wrap}
- .content{grid-template-columns:minmax(0,1fr)}.side{grid-template-rows:auto auto}.pages{min-height:60vh}
- .training{flex-wrap:wrap}.training-list{max-height:12vh}
+.leader-list>.leader .photo{max-width:100%}
+.operator-grid{justify-content:space-evenly}
+.compact{--gap:4px}
+.compact .top{padding:.32em .75em}
+.compact .top h1{font-size:1.5em}
+.compact .operator-grid{gap:3px}
+.compact .operator-name{font-size:1.04em}
+.compact .operator-note{height:auto}
+.compact .training{font-size:clamp(13px,var(--copy),22px);padding:.22em .5em}
+.compact :is(.area-panel,.location,.locations,.operator,.area-head){padding:4px}
+.compact .location-head{min-height:0;margin-bottom:3px}
+.compact .location-head strong,.compact .area-title strong{font-size:1.08em}
+.compact .operator-copy{font-size:var(--copy)}
+.compact .operator-note:empty,.compact .secondary:empty{height:0}
+.compact .leader-list>.leader{gap:2px;padding:3px}
+.compact .content{font-size:clamp(14px,var(--copy),24px)}
+@media(max-width:800px){
+ .top,.training{flex-wrap:wrap}.content{grid-template-columns:minmax(0,1fr)}
+ .side{grid-row:1}.meta{min-width:0}.switch{white-space:normal}
 }
 </style>
 </head>
 <body>
 <main class="tv{{{(board.Summary.AssignedCount <= 8 ? " light-turn" : "")}}}">
  <header class="top"><div><span class="eyebrow">Haidai</span><h1>{{{E(sectorName)}}} — {{{E(shiftName)}}}</h1></div><div class="meta"><div class="meta-item"><span>{{{L("Data operacional", "稼働日")}}}</span><time datetime="{{{E(board.DateIso)}}}">{{{E(date)}}}</time></div><nav>{{{navigation}}}</nav></div></header>
- <section class="content"><section class="area-panel"><div id="pages" class="pages"><div id="areaSource" class="area-page active">{{{areasMarkup}}}</div></div>{{{inactiveMarkup}}}</section><aside class="side"><section class="side-card metrics">{{{Metric(L("Escalados", "配置済"), board.Summary.AssignedCount)}}}{{{Metric(L("Áreas", "エリア"), board.Areas.Count)}}}{{{Metric(L("Treino", "研修"), trainees.Count)}}}{{{Metric(L("Faltas", "欠勤"), board.Summary.FaltaCount)}}}{{{Metric(L("Yukyu", "有休"), board.Summary.YukyuCount)}}}{{{Metric(L("Duplas", "ペア"), board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">{{{L("Liderança escalada", "配置リーダー")}}}</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
- <footer class="training"><div class="training-list"><strong class="panel-title">{{{L("Treinamentos", "研修")}}}</strong>{{{trainingMarkup}}}</div><div id="pageControl" class="page-control" hidden><button id="previous" type="button" aria-label="{{{L("Página anterior", "前のページ")}}}">‹</button><span id="pageLabel">1/1</span><button id="next" type="button" aria-label="{{{L("Próxima página", "次のページ")}}}">›</button><button id="rotation" type="button" aria-pressed="false">{{{L("Pausar", "一時停止")}}}</button></div></footer>
+ <section class="content"><section class="area-panel"><div class="areas">{{{areasMarkup}}}</div>{{{inactiveMarkup}}}</section><aside class="side"><section class="side-card metrics">{{{Metric(L("Escalados", "配置済"), board.Summary.AssignedCount)}}}{{{Metric(L("Áreas", "エリア"), board.Areas.Count)}}}{{{Metric(L("Treino", "研修"), trainees.Count)}}}{{{Metric(L("Faltas", "欠勤"), board.Summary.FaltaCount)}}}{{{Metric(L("Yukyu", "有休"), board.Summary.YukyuCount)}}}{{{Metric(L("Duplas", "ペア"), board.Summary.PairCount)}}}</section><section class="side-card leaders"><h2 class="panel-title">{{{L("Liderança escalada", "配置リーダー")}}}</h2><div class="leader-list">{{{leadersMarkup}}}</div></section></aside></section>
+ <footer class="training"><div class="training-list"><strong class="panel-title">{{{L("Treinamentos", "研修")}}}</strong>{{{trainingMarkup}}}</div></footer>
 </main>
 {{{navigationScript}}}
 <script>
@@ -202,109 +218,56 @@ body{padding:var(--gap);overflow:hidden}
     }
   }
 
-  const host = document.getElementById('pages');
-  const cards = [...document.getElementById('areaSource').children];
-  const control = document.getElementById('pageControl');
-  const label = document.getElementById('pageLabel');
-  const rotation = document.getElementById('rotation');
-  let pages = [];
-  let index = 0;
-  let timer;
-  let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-  const show = nextIndex => {
-    index = (nextIndex + pages.length) % pages.length;
-    pages.forEach((page, pageIndex) => {
-      page.hidden = pageIndex !== index;
-      page.classList.toggle('active', !page.hidden);
-    });
-    label.textContent = (index + 1) + '/' + pages.length;
-  };
-
-  const rotate = () => {
-    clearInterval(timer);
-    rotation.textContent = paused ? '{{{L("Retomar", "再開")}}}' : '{{{L("Pausar", "一時停止")}}}';
-    rotation.setAttribute('aria-pressed', String(paused));
-    if (pages.length > 1 && !paused)
-      timer = setInterval(() => show(index + 1), {{{rotationMilliseconds}}});
-  };
-
-  const rebuild = () => {
-    const width = host.clientWidth;
-    const cardWidth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--card'));
-    const columns = Math.max(1, Math.min(4, cards.length, Math.floor(width / (cardWidth * 2.15))));
-    control.hidden = false;
-    host.replaceChildren();
-    pages = [];
-    const addPage = () => {
-      const page = document.createElement('div');
-      page.className = 'area-page';
-      page.tabIndex = 0;
-      page.style.setProperty('--columns', columns);
-      host.appendChild(page);
-      pages.push(page);
-      return page;
+  // Measure the complete board in normal flow. Never split, clone or hide a station.
+  const root = document.documentElement;
+  const areas = [...document.querySelectorAll('.area-card')];
+  const stations = [...document.querySelectorAll('.locations')];
+  const tv = document.querySelector('.tv');
+  function fit() {
+    root.classList.remove('compact');
+    for (const key of ['--photo','--card','--copy']) root.style.removeProperty(key);
+    const css = getComputedStyle(root);
+    const preferred = parseFloat(css.getPropertyValue('--photo'));
+    const fullCard = parseFloat(css.getPropertyValue('--card'));
+    let bestHeight = Infinity, best;
+    const set = ([columns,across,photo,width,font,compact]) => {
+      root.classList.toggle('compact',compact);
+      root.style.setProperty('--photo',photo+'px');
+      root.style.setProperty('--card',width+'px');
+      root.style.setProperty('--copy',font+'px');
+      root.style.setProperty('--columns',columns);
+      stations.forEach(el=>el.style.setProperty('--stations',Math.min(across,el.childElementCount)));
     };
-
-    let page = addPage();
-    for (const source of cards) {
-      const card = source.cloneNode(true);
-      const operators = Number(card.dataset.operators || 0);
-      const span = Math.min(columns, cards.length === 1 ? columns : Math.max(1, Math.ceil(operators / 12)));
-      card.style.gridColumn = 'span ' + span;
-      page.appendChild(card);
-      if (page.childElementCount > 1 && page.scrollHeight > page.clientHeight + 1) {
-        card.remove();
-        page.hidden = true;
-        page = addPage();
-        page.appendChild(card);
-      }
-      if (page.scrollHeight <= page.clientHeight + 1) continue;
-
-      // Repeat the area and station headers wherever their operators continue.
-      const stations = [...card.querySelectorAll('.location')];
-      const locationsHost = card.querySelector('.locations');
-      if (!locationsHost) continue;
-      locationsHost.replaceChildren();
-      let fragment = card;
-      for (const station of stations) {
-        const entries = [...station.querySelector('.operator-grid').children];
-        const makeStation = () => {
-          const copy = station.cloneNode(true);
-          copy.querySelector('.operator-grid').replaceChildren();
-          fragment.querySelector('.locations').append(copy);
-          return copy;
-        };
-        let copy = makeStation();
-        for (const entry of entries) {
-          copy.querySelector('.operator-grid').append(entry);
-          if (page.scrollHeight <= page.clientHeight + 1) continue;
-          entry.remove();
-          if (!copy.querySelector('.operator-grid').childElementCount) copy.remove();
-          page.hidden = true;
-          page = addPage();
-          fragment = card.cloneNode(true);
-          fragment.querySelector('.locations').replaceChildren();
-          page.append(fragment);
-          copy = makeStation();
-          copy.querySelector('.operator-grid').append(entry);
+    const limit = Math.max(1,Math.min(4,areas.length));
+    const places = Math.max(1,...stations.map(el=>Math.min(4,el.childElementCount)));
+    const minFont = innerWidth>=3000 ? 18 : innerWidth>=1800 ? 14 : 13;
+    const sizes = [[preferred,fullCard,0,false]];
+    for (const factor of [1,.9,.8,.7,.6,.5]) {
+      const photo=Math.max(64,Math.round(preferred*factor));
+      const font=Math.max(minFont,Math.round(Math.min(25,innerWidth*.0085)*factor));
+      sizes.push([photo,photo+Math.round(font*9.5)+14,font,true]);
+      sizes.push([photo,photo+Math.round(font*7.2)+12,font,true]);
+    }
+    for (const size of sizes) {
+      let choice, shortest=Infinity;
+      for(let columns=limit;columns>=1;columns--){
+        for(let across=places;across>=1;across--){
+          const candidate=[columns,across,...size];
+          set(candidate);
+          if(stations.some(el=>el.firstElementChild && el.firstElementChild.clientWidth < size[1]+10) && columns*across>1)continue;
+          const h=tv.getBoundingClientRect().bottom+parseFloat(getComputedStyle(document.body).paddingBottom);
+          if(h<bestHeight){best=candidate;bestHeight=h}
+          if(h<shortest){shortest=h;choice=candidate}
         }
       }
+      if(shortest<=innerHeight+0.5){set(choice);return}
     }
-    control.hidden = pages.length <= 1;
-    show(Math.min(index, pages.length - 1));
-    rotate();
-  };
-
-  document.getElementById('previous').onclick = () => { show(index - 1); rotate(); };
-  document.getElementById('next').onclick = () => { show(index + 1); rotate(); };
-  rotation.onclick = () => { paused = !paused; rotate(); };
-  let resizeToken;
-  addEventListener('resize', () => {
-    clearTimeout(resizeToken);
-    resizeToken = setTimeout(rebuild, 120);
-  });
-  rebuild();
+    // At the readability floor the document scrolls vertically, with every operator still present.
+    if(best)set(best);
+  }
+  fit();
+  let frame;
+  addEventListener('resize',()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(fit)});
 })();
 </script>
 </body>
@@ -363,8 +326,8 @@ body{padding:var(--gap);overflow:hidden}
 
     private static string BuildLeader(HaidaiBoardRow row, bool japanese, string assetRoot) =>
         $"""
-<article class="leader"><img class="photo" src="{PhotoDataUri(assetRoot, row.CodigoFJ)}" alt="">
-<strong><span class="role">{E(Role(row.ProfileCode))}</span>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong><span>{E(row.GroupName)} • {E(row.Status)}</span></article>
+<article class="leader" data-leader="{E(row.CodigoFJ)}"><img class="photo" src="{PhotoDataUri(assetRoot, row.CodigoFJ)}" alt="">
+<strong><span class="role">{E(Duty(row))}</span>{E(DisplayName(row.Name, row.NameJp, japanese))}</strong><span>{E(row.CodigoFJ)} · {E(row.GroupName)} • {E(row.Status)}</span></article>
 """;
 
     private static string BuildTraining(HaidaiBoardRow row, bool japanese) =>

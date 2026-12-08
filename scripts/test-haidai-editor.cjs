@@ -93,5 +93,62 @@ await page.selectOption('#sectorPicker','2');await page.click('#sectorDialog [va
 await page.selectOption('#sectorPicker','2');await page.click('#sectorDialog [value=save]');await page.waitForFunction(()=>document.querySelector("main").inert);await send("month_plan",plan);await send("board",board);await send("month_saved",{});assert.equal(await page.inputValue('#sectorPicker'),'2');assert.equal(await page.locator(".plan-cell").count(),0);
 init.locale='ja-JP';init.sectors[0].canEdit=false;await send('init',init);await send('month_plan',plan);await send('board',board);assert(await page.isDisabled('[data-cmd="cycle"]'));assert(await page.evaluate(()=>document.querySelector("#selectedDetailHost").inert));assert(await cell(0,1).evaluate(c=>c.readOnly));console.log('guards ok')
 });
+await scenario(browser, "liderança e ajuda", async ({page,init,plan,board,send,cell,snap}) => {
+    const help = page.locator("#shortcutHelp button");
+    const panel = page.locator("#shortcutList");
+    assert.equal(await page.locator("#rotationSeconds").count(), 0);
+    await help.hover();
+    await panel.hover();
+    assert(await panel.isVisible());
+    await help.click();
+    for (const width of [1920, 1536, 1280]) {
+        await page.setViewportSize({width, height:width*9/16});
+        for (const fraction of [0, .5, 1]) {
+            await page.locator(".planner-wrap").evaluate((w,f) => w.scrollTop=w.scrollHeight*f, fraction);
+            assert(await panel.evaluate(el => {
+                const b=el.getBoundingClientRect();
+                return b.top>=0 && b.bottom<=innerHeight && b.left>=0 && b.right<=innerWidth &&
+                    [12,b.height-12].every(y => el.contains(document.elementFromPoint(b.left+30,b.top+y)));
+            }));
+        }
+    }
+    await page.keyboard.press("Escape");
+    assert(!await panel.isVisible());
+    await page.setViewportSize({width:1920,height:1080});
+    await page.click('[data-cmd="palette"]');
+    await page.click('[data-cmd="local-GL"]');
+    await cell(0,1).click();
+    await page.keyboard.press("Escape");
+    assert.equal(await cell(0,1).inputValue(),"GL");
+    await cell(0,2).click();
+    await cell(0,2).evaluate(el=>{
+        const data=new DataTransfer();
+        data.setData("text/plain","kl\tgl");
+        el.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+    });
+    assert.equal(await cell(0,2).inputValue(),"KL");
+    assert.equal(await cell(0,3).inputValue(),"GL");
+    await page.click('[data-cmd="cycle"]');
+    assert.equal(await page.inputValue(".step select"),"KL");
+    await page.uncheck("#emptyOnly");
+    await page.click("#wizardForm .primary");
+    await page.click("#commitPreview");
+    assert.equal(await cell(0,31).inputValue(),"KL");
+    await page.click('[data-cmd="undo"]');
+    assert.equal(await cell(0,31).inputValue(),"");
+    await send("month_plan",plan);
+    board.dateIso="2026-12-02";
+    board.groups[0].rows[0].isLineupActive=false;
+    await send("board",board);
+    const detail=page.locator("#selectedDetailHost");
+    assert.equal(await detail.locator(".action-row button").count(),6);
+    await detail.locator('[data-field="localId"]').selectOption("1");
+    await detail.locator('[data-field="assignmentCode"]').fill("kl");
+    assert.equal(await detail.locator('[data-field="localId"]').inputValue(),"");
+    await detail.locator('[data-row-action="save"]').click();
+    const request=await page.evaluate(()=>outbound.findLast(x=>x.action==="save_assignment"));
+    assert.equal(request.assignmentCode,"KL");
+    assert.equal(request.localId,null);
+});
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

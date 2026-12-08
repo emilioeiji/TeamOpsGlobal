@@ -87,7 +87,21 @@ function bindEvents() {
     document.getElementById("btnPreview").addEventListener("click", previewHtml);
 
     const details = document.getElementById("selectedDetailHost");
-    details.addEventListener("input", () => { state.detailDirty = true; });
+    details.addEventListener("input", event => {
+        state.detailDirty = true;
+        details.querySelector(".btn-save")?.classList.add("dirty");
+        if (event.target.dataset.field !== "assignmentCode") return;
+        const value = event.target.value.trim().toUpperCase();
+        const picker = details.querySelector('[data-field="localId"]');
+        if (value === "GL" || value === "KL") {
+            event.target.value = value;
+            picker.value = "";
+        } else if (!picker.value) {
+            const matches = [...picker.options].filter(option =>
+                option.value && findLocalMeta(option.value)?.shortCode?.toUpperCase() === value);
+            if (matches.length === 1) picker.value = matches[0].value;
+        }
+    });
     document.getElementById("movementLog").addEventListener("click", event => {
         const movementButton = event.target.closest("[data-movement-action]");
         if (movementButton) {
@@ -312,6 +326,7 @@ function switchSector(next) {
     document.querySelector("main").inert = false;
     document.getElementById("sectorPicker").value = next;
     state.monthPlan = state.board = null;
+    document.getElementById("shortcutHelp")?.dispose();
     document.getElementById("editTools").replaceChildren();
     document.getElementById("btnSaveMonth").disabled = true;
     state.detailDirty = false;
@@ -425,7 +440,6 @@ function applyDisplaySettings(settings) {
         picker.add(new Option(`${width} × ${height}`, resolution));
     }
     picker.value = resolution;
-    document.getElementById("rotationSeconds").value = String(Number(settings.rotationSeconds || 12));
 }
 
 function getDisplaySettings() {
@@ -435,7 +449,6 @@ function getDisplaySettings() {
     return {
         referenceWidth,
         referenceHeight,
-        rotationSeconds: Math.max(5, Math.min(300, Number(document.getElementById("rotationSeconds").value || 12)))
     };
 }
 
@@ -503,6 +516,7 @@ function renderPlanner(plan) {
 
 function renderDetail() {
     const host = document.getElementById("selectedDetailHost");
+    const tr = (pt,ja) => state.locale==="ja-JP" ? ja : pt;
     state.detailDirty = false;
     const row = getSelectedBoardRow();
 
@@ -522,7 +536,9 @@ function renderDetail() {
         roleTags.push(`<span class="tag">Trainer</span>`);
     }
 
-    if (row.isLeader) {
+    if (/^(GL|KL)$/i.test(row.assignmentCode)) {
+        roleTags.push(`<span class="tag">${row.assignmentCode.toUpperCase()}</span>`);
+    } else if (row.isLeader) {
         roleTags.push(`<span class="tag">Lider</span>`);
     }
 
@@ -569,47 +585,49 @@ function renderDetail() {
 
         <div class="detail-grid">
             <label class="detail-field">
-                <span>Area base</span>
+                <span>${tr("Área base","基本配置")}</span>
                 <select data-field="localId">${localOptions}</select>
             </label>
 
             <label class="detail-field">
-                <span>Codigo exibido</span>
-                <input data-field="assignmentCode" type="text" value="${escapeAttr(row.storedAssignmentCode || row.assignmentCode || "")}" placeholder="A1, A1#, Maisena">
+                <span>${tr("Código exibido","表示コード")}</span>
+                <input data-field="assignmentCode" type="text" value="${escapeAttr(row.storedAssignmentCode || row.assignmentCode || "")}" placeholder="A1, A1#, GL, KL">
             </label>
 
             <label class="detail-field">
-                <span>Dupla</span>
+                <span>${tr("Dupla","ペア")}</span>
                 <select data-field="pairKey">${pairOptions}</select>
             </label>
 
             <label class="detail-field">
-                <span>Treinador</span>
+                <span>${tr("Treinador","指導者")}</span>
                 <select data-field="trainerCodigoFJ">${trainerOptions}</select>
             </label>
 
             <label class="detail-field">
-                <span>Observacao</span>
-                <textarea data-field="notes" placeholder="Observacoes da escala">${escapeHtml(row.notes || "")}</textarea>
+                <span>${tr("Observações","備考")}</span>
+                <textarea data-field="notes" placeholder="${tr("Observações da escala","配置の備考")}">${escapeHtml(row.notes || "")}</textarea>
             </label>
         </div>
 
+        <h3 class="daily-title">${tr("Configurações","設定")}</h3>
         <div class="check-row">
-            <label><input data-field="isTrainee" type="checkbox" ${row.isTrainee ? "checked" : ""}> Aprendiz</label>
-            <label><input data-field="countsTowardKousu" type="checkbox" ${row.countsTowardKousu !== false ? "checked" : ""}> Conta no kousu</label>
-            <label class="holiday-work-check"><input data-field="isHolidayWork" type="checkbox" ${row.isHolidayWork ? "checked" : ""}> Shukkin</label>
-            <label><input data-field="applyPairToMonth" type="checkbox" checked> Replicar dupla para os proximos dias</label>
+            <label><input data-field="isTrainee" type="checkbox" ${row.isTrainee ? "checked" : ""}> ${tr("Aprendiz","研修")}</label>
+            <label><input data-field="countsTowardKousu" type="checkbox" ${row.countsTowardKousu !== false ? "checked" : ""}> ${tr("Conta no kousu","工数に含む")}</label>
+            <label class="holiday-work-check"><input data-field="isHolidayWork" type="checkbox" ${row.isHolidayWork ? "checked" : ""}> ${tr("Shukkin","休日出勤")}</label>
+            <label><input data-field="applyPairToMonth" type="checkbox" checked> ${tr("Replicar dupla para os próximos dias","以降の日にもペアを適用")}</label>
         </div>
 
+        <button class="btn btn-inline btn-save" type="button" data-row-action="save">${tr("Salvar dia","日別保存")}</button>
+        <h3 class="daily-title">${tr("Ocorrências","勤怠変更")}</h3>
         <div class="action-row">
-            <button class="btn btn-inline btn-save" type="button" data-row-action="save">Salvar dia</button>
-            <button class="btn btn-inline btn-secondary" type="button" data-row-action="off">Folga</button>
-            <button class="btn btn-inline btn-yukyu" type="button" data-row-action="yukyu">Yukyu</button>
-            <button class="btn btn-inline btn-falta" type="button" data-row-action="falta">Falta</button>
-            <button class="btn btn-inline btn-secondary" type="button" data-row-action="late">Atraso</button>
-            <button class="btn btn-inline btn-secondary" type="button" data-row-action="early_leave">Sair cedo</button>
-            ${row.isLineupActive === false ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="restore">Voltar para linha</button>` : ""}
-            ${row.exceptionMotiveId ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="clear">Voltar normal</button>` : ""}
+            <button class="btn btn-inline btn-secondary" type="button" data-row-action="off">${tr("Folga","休み")}</button>
+            <button class="btn btn-inline btn-yukyu" type="button" data-row-action="yukyu">${tr("Yukyu","有休")}</button>
+            <button class="btn btn-inline btn-falta" type="button" data-row-action="falta">${tr("Falta","欠勤")}</button>
+            <button class="btn btn-inline btn-secondary" type="button" data-row-action="late">${tr("Atraso","遅刻")}</button>
+            <button class="btn btn-inline btn-secondary" type="button" data-row-action="early_leave">${tr("Sair cedo","早退")}</button>
+            ${row.isLineupActive === false ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="restore">${tr("Voltar para linha","ライン復帰")}</button>` : ""}
+            ${row.exceptionMotiveId ? `<button class="btn btn-inline btn-clear" type="button" data-row-action="clear">${tr("Voltar normal","通常に戻す")}</button>` : ""}
         </div>
     `;
     const log = document.getElementById("movementLog");

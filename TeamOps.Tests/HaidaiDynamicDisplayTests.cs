@@ -134,8 +134,11 @@ public sealed class HaidaiDynamicDisplayTests
         Assert.StartsWith("<!doctype html>", html.TrimStart(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("cdn", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("https://", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("setInterval", html);
-        Assert.Contains("7000", html);
+        Assert.DoesNotContain("setInterval", html);
+        Assert.DoesNotContain("pageControl", html);
+        Assert.DoesNotContain("area-page", html);
+        Assert.Contains("function fit()", html);
+        Assert.Equal(areas.Count, html.Split("class=\"area-card\"").Length - 1);
         Assert.Contains("<title>Haidai | Setor de teste — Turno 1 | 07/11/2026</title>", html);
         Assert.Contains("Área com nome muito longo &amp; caracteres &lt;dinâmicos&gt;", html);
         foreach (var area in areas) Assert.Contains(area.Code, html);

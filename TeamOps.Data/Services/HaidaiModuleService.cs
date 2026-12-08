@@ -23,6 +23,19 @@ namespace TeamOps.UI.Services
             _factory = factory;
         }
 
+        internal static bool IsLeadership(string? value) => value?.Trim().ToUpperInvariant() is "GL" or "KL";
+
+        private const string LeadershipEligibility = @"(COALESCE(o.IsLeader,0)=1 OR EXISTS (
+            SELECT 1 FROM Users u JOIN AccessProfiles p ON p.Id=u.ProfileId
+            WHERE u.CodigoFJ=o.CodigoFJ AND p.IsActive=1 AND UPPER(p.Code) IN ('GL','KL')))";
+
+        private static void ValidateLeadership(string? value, bool eligible, bool trainee)
+        {
+            if (!IsLeadership(value?.Trim().TrimEnd('#'))) return;
+            if (!eligible || trainee || !IsLeadership(value))
+                throw new InvalidOperationException("GL/KL exige liderança habilitada e sem marca de aprendiz. / GL・KLはリーダーのみ。研修との併用不可。");
+        }
+
         public void RefreshSectorTopology()
         {
             using var conn = _factory.CreateOpenConnection();
@@ -82,7 +95,8 @@ namespace TeamOps.UI.Services
                         o.GroupId,
                         COALESCE(NULLIF(g.NamePt, ''), NULLIF(g.NameJp, ''), 'Grupo ' || o.GroupId) AS GroupName,
                         COALESCE(o.Trainer, 0) AS Trainer,
-                        COALESCE(o.IsLeader, 0) AS IsLeader
+                        COALESCE(o.IsLeader, 0) AS IsLeader,
+                        " + LeadershipEligibility + @" AS CanLead
                     FROM Operators o
                     LEFT JOIN Groups g ON g.Id = o.GroupId
                     WHERE COALESCE(o.Status, 1) = 1
@@ -340,21 +354,20 @@ namespace TeamOps.UI.Services
                 .ToArray();
 
             var operatorSectorMap = distinctOperatorCodes.Length == 0
-                ? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+                ? new Dictionary<string, HaidaiOperatorSectorRow>(StringComparer.OrdinalIgnoreCase)
                 : conn.Query<HaidaiOperatorSectorRow>(
                     @"
                         SELECT
-                            CodigoFJ,
-                            SectorId
-                        FROM Operators
-                        WHERE CodigoFJ IN @OperatorCodes AND Status=1 AND ShiftId=@ShiftId;",
+                            o.CodigoFJ, o.SectorId, " + LeadershipEligibility + @" AS CanLead
+                        FROM Operators o
+                        WHERE o.CodigoFJ IN @OperatorCodes AND o.Status=1 AND o.ShiftId=@ShiftId;",
                     new
                     {
                         request.ShiftId,
                         OperatorCodes = distinctOperatorCodes
                     },
                     transaction)
-                    .ToDictionary(item => item.CodigoFJ, item => item.SectorId, StringComparer.OrdinalIgnoreCase);
+                    .ToDictionary(item => item.CodigoFJ, StringComparer.OrdinalIgnoreCase);
 
             var canUseSharedGroup = CanUseSharedGroup(authorizedSectorIds);
             var localSectorIds = canUseSharedGroup
@@ -466,10 +479,12 @@ namespace TeamOps.UI.Services
                 var dayAssignments = existingMap[key];
                 exceptionMap.TryGetValue(key, out var exception);
 
-                var homeSectorId = operatorSectorMap.TryGetValue(cell.OperatorCodigoFJ, out var foundSectorId)
-                    ? foundSectorId
+                var person = operatorSectorMap.TryGetValue(cell.OperatorCodigoFJ, out var found)
+                    ? found
                     : throw new InvalidOperationException("Operador inativo ou fora do turno.");
 
+                var homeSectorId = person.SectorId;
+                ValidateLeadership(cell.AssignmentCode, person.CanLead, false);
                 if (!IsOperatorAllowedInView(request.SectorId, homeSectorId, authorizedSectorIds, links[cell.OperatorCodigoFJ]))
                     throw new UnauthorizedAccessException("Operador fora do escopo setorial do Haidai.");
 
@@ -495,7 +510,7 @@ namespace TeamOps.UI.Services
                     {
                         if (cell.TargetLocalId <= 0 || authorizedSectorIds == null || !authorizedSectorIds.Contains(prior.SectorId)
                             || !links[cell.OperatorCodigoFJ].Append(homeSectorId).Contains(prior.SectorId)
-                            || !prior.IsLineupActive || exception != null || !prior.LocalId.HasValue)
+                            || !prior.IsLineupActive || exception != null || (!prior.LocalId.HasValue && !IsLeadership(prior.AssignmentCode)))
                             throw new UnauthorizedAccessException("Transferência indisponível / 異動できません");
                         conn.Execute(@"UPDATE HaidaiMovements SET SectorId=@storageSectorId
                             WHERE OperatorCodigoFJ=@OperatorCodigoFJ AND ScheduleDate=@dateIso
@@ -524,7 +539,7 @@ namespace TeamOps.UI.Services
                 if (cell.TargetLocalId > 0)
                     localsByCode[localsById[cell.TargetLocalId].ShortCode] = localsById[cell.TargetLocalId];
                 var code = cell.AssignmentCode.Trim().TrimEnd('#');
-                if (isRelief && code.Length > 0 && !IsDisplayExceptionCode(code) && !IsOffDayCode(code) && !localsByCode.ContainsKey(code))
+                if (isRelief && code.Length > 0 && !IsDisplayExceptionCode(code) && !IsLeadership(code) && !IsOffDayCode(code) && !localsByCode.ContainsKey(code))
                     throw new InvalidOperationException($"Posto fora do setor: {code}.");
                 var resolved = ResolveMonthlyCell(cell.AssignmentCode, cell.IsHolidayWork, localsByCode, existing, exception);
 
@@ -579,6 +594,10 @@ namespace TeamOps.UI.Services
                     false,
                     exception == null ? string.Empty : ResolveExceptionStatus(exception.MotiveId));
             }
+
+            if (IsLeadership(normalized))
+                return new HaidaiResolvedMonthlyCell(null, normalized.ToUpperInvariant(), false, exception == null,
+                    exception == null && isHolidayWork, exception == null ? "Escalado" : ResolveExceptionStatus(exception.MotiveId));
 
             if (IsOffDayCode(normalized))
             {
@@ -979,7 +998,7 @@ namespace TeamOps.UI.Services
                     movementMap.TryGetValue(op.CodigoFJ, out var movements);
                     movements ??= new List<HaidaiMovementRecord>();
 
-                    var localId = assignment?.LocalId;
+                    var localId = IsLeadership(assignment?.AssignmentCode) ? null : assignment?.LocalId;
                     HaidaiLocalLookup? local = null;
                     if (localId.HasValue && localsById.TryGetValue(localId.Value, out var foundLocal))
                     {
@@ -1221,7 +1240,14 @@ namespace TeamOps.UI.Services
 
             var isRelief = links.Contains(request.OperatorCodigoFJ);
             var storageSectorId = isRelief ? request.SectorId : ResolveStorageSectorId(request.SectorId, operatorHomeSectorId);
-            if (isRelief && request.LocalId.GetValueOrDefault() <= 0
+            if (IsLeadership(request.AssignmentCode?.Trim().TrimEnd('#')))
+            {
+                var eligible = conn.ExecuteScalar<bool>("SELECT " + LeadershipEligibility +
+                    " FROM Operators o WHERE o.CodigoFJ=@OperatorCodigoFJ", request, transaction);
+                ValidateLeadership(request.AssignmentCode, eligible, request.IsTrainee);
+                request = request with { LocalId = null, AssignmentCode = request.AssignmentCode!.Trim().ToUpperInvariant() };
+            }
+            if (isRelief && !IsLeadership(request.AssignmentCode) && request.LocalId.GetValueOrDefault() <= 0
                 && !string.IsNullOrWhiteSpace(request.AssignmentCode) && !IsOffDayCode(request.AssignmentCode))
             {
                 var code = request.AssignmentCode.Trim().TrimEnd('#');
@@ -1241,7 +1267,7 @@ namespace TeamOps.UI.Services
                     throw new UnauthorizedAccessException("Local fora do escopo setorial do Haidai.");
             }
 
-            string assignmentCode = request.AssignmentCode;
+            string assignmentCode = request.AssignmentCode ?? string.Empty;
             if (request.LocalId.HasValue && request.LocalId.Value > 0 && string.IsNullOrWhiteSpace(assignmentCode))
             {
                 assignmentCode = conn.ExecuteScalar<string?>(
@@ -3748,6 +3774,7 @@ namespace TeamOps.UI.Services
                 return false;
             }
 
+            if (IsLeadership(row.AssignmentCode)) return row.ExceptionMotiveId is not (1 or 2);
             if (row.LocalSectorId.HasValue)
             {
                 return row.LocalSectorId.Value == viewingSectorId;
@@ -4189,6 +4216,7 @@ namespace TeamOps.UI.Services
 
     public sealed class HaidaiOperatorLookup
     {
+        public bool CanLead { get; set; }
         public int[] LinkedSectorIds { get; set; } = Array.Empty<int>();
         public string CodigoFJ { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
@@ -4418,6 +4446,7 @@ namespace TeamOps.UI.Services
 
     internal sealed class HaidaiOperatorSectorRow
     {
+        public bool CanLead { get; set; }
         public string CodigoFJ { get; set; } = string.Empty;
         public int SectorId { get; set; }
     }

@@ -253,6 +253,7 @@ namespace TeamOps.UI.Forms
                         groupId = item.GroupId,
                         groupName = item.GroupName,
                         trainer = item.Trainer,
+                        canLead = item.CanLead,
                         isLeader = item.IsLeader
                     })
                 }
@@ -641,13 +642,13 @@ namespace TeamOps.UI.Forms
             });
         }
 
-        private static HaidaiDisplaySettings ReadDisplaySettings(JsonElement root, int sectorId)
+        private HaidaiDisplaySettings ReadDisplaySettings(JsonElement root, int sectorId)
         {
             return new HaidaiDisplaySettings(
                 sectorId,
                 ReadInt(root, "referenceWidth", 3840),
                 ReadInt(root, "referenceHeight", 2160),
-                ReadInt(root, "rotationSeconds", 12));
+                _service.GetDisplaySettings(sectorId).RotationSeconds);
         }
 
         private void PersistDisplaySettingsWhenAllowed(HaidaiDisplaySettings settings, int sectorId)
@@ -662,8 +663,7 @@ namespace TeamOps.UI.Forms
         {
             sectorId = settings.SectorId,
             referenceWidth = settings.ReferenceWidth,
-            referenceHeight = settings.ReferenceHeight,
-            rotationSeconds = settings.RotationSeconds
+            referenceHeight = settings.ReferenceHeight
         };
 
         private void PostNotify(string message)

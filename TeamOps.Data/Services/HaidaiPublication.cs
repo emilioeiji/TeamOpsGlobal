@@ -24,7 +24,7 @@ internal sealed record HaidaiPublishedBoard(string File, int Sector, int Shift, 
     internal static HaidaiPublishedBoard FromBoard(string file, HaidaiBoardPayload board) =>
         new(file, board.SectorId, board.ShiftId, board.DateIso, board.Summary.AssignedCount,
             Leaders: HaidaiHtmlRenderer.Leaders(board).Select(row => new HaidaiPublishedLeader(
-                row.CodigoFJ, row.Name, row.NameJp, string.IsNullOrWhiteSpace(row.ProfileCode) ? "GL" : row.ProfileCode)).ToArray());
+                row.CodigoFJ, row.Name, row.NameJp, HaidaiHtmlRenderer.Duty(row))).ToArray());
 }
 
 internal static partial class HaidaiPublication
@@ -122,7 +122,7 @@ internal static partial class HaidaiPublication
                     {
                         var name = E(japanese && !string.IsNullOrWhiteSpace(leader.NameJp) ? leader.NameJp : leader.Name);
                         var photo = HaidaiHtmlRenderer.PhotoDataUri(assetRoot, leader.Code);
-                        links.Append($"""<span class="person"><img class="photo" src="{photo}" alt=""><span><b>{E(leader.Role)}</b><span class="name" title="{name}">{name}</span></span></span>""");
+                        links.Append($"""<span class="person"><img class="photo" src="{photo}" alt=""><span><b>{E(leader.Role)} · {E(leader.Code)}</b><span class="name" title="{name}">{name}</span></span></span>""");
                     }
                     links.Append("</span>");
                 }

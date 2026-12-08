@@ -4,6 +4,8 @@ const planner = (() => {
     const t = (pt,ja) => state.locale === "ja-JP" ? ja : pt;
     const esc = escapeAttr, unique = a => [...new Set(a)];
     const code = v => String(v ?? "").trim().toUpperCase();
+    const leadership = v => /^(GL|KL)$/.test(code(v));
+    const canUse = (r,l) => l.role ? (r.meta.canLead ?? r.meta.isLeader) : r.allowed.includes(l.sectorId);
     const off = v => /^(休|FOLGA|OFF|-)$/i.test(v);
     const absent = c => /^(有|欠)$/.test(c.defaultValue) || /^(falta|yukyu)$/i.test(c.dataset.status);
     const protectedCell = c => c.readOnly || absent(c);
@@ -97,7 +99,7 @@ const planner = (() => {
         table.addEventListener("copy",e=>{if(!editing&&selected.size){e.preventDefault();e.clipboardData.setData("text/plain",copyText())}});
         document.addEventListener("keydown",keys);
         document.addEventListener("pointerdown",e=>{
-            if(!e.target.closest("#shortcutHelp"))$("shortcutHelp")?.dismiss();
+            if(!e.target.closest("#shortcutHelp,#shortcutList"))$("shortcutHelp")?.dismiss();
         });
         table.addEventListener("contextmenu",menu);
         document.addEventListener("mousedown",e=>{if(!e.target.closest("#cellMenu"))$("cellMenu")?.remove()});
@@ -124,7 +126,9 @@ const planner = (() => {
             return row
         });
         visible=rows.slice();locals=state.locals.filter(l=>l.shortCode&&rows.some(r=>r.allowed.includes(l.sectorId)));
-        rows.forEach(r=>{r.valid=new Set(locals.filter(l=>r.allowed.includes(l.sectorId)).map(l=>code(l.shortCode)));r.cells.forEach(styleCell)});
+        locals=locals.filter(l=>!leadership(l.shortCode));
+        locals.unshift(...["GL","KL"].map(id=>({id,role:true,shortCode:id,name:id==="GL"?"Group Leader":"Koutei Leader",area:t("Liderança","リーダー")})));
+        rows.forEach(r=>{r.valid=new Set(locals.filter(l=>canUse(r,l)).map(l=>code(l.shortCode)));r.cells.forEach(styleCell)});
         tools();
         if(keep){$("findOp").value=keep.search;$("quick").value=keep.filter}
         filter();jump(state.selectedOperatorCodigoFJ,state.selectedDay);
@@ -143,6 +147,8 @@ const planner = (() => {
         if(cls)c.classList.add(cls);
         c.classList.toggle("modified",changed(c));
         c.classList.toggle("invalid",unknown(c,c.value));
+        c.classList.toggle("duty-gl",code(c.value)==="GL");
+        c.classList.toggle("duty-kl",code(c.value)==="KL");
         c.classList.toggle("long-code",c.value.length>=4);
         c.classList.toggle("review-cell",c.value.endsWith("#")&&!c.plan.hasTrainer);
         c.style.setProperty("--tint",tint(c.value));
@@ -346,33 +352,68 @@ const planner = (() => {
             ["F11","Alternar modo de foco","集中表示の切替"],
             ["Esc","Cancelar ou sair da paleta","キャンセル・入力終了"]
         ];
+        const groups=[
+            [t("Navegação","移動"),[0,3,4]], [t("Seleção","選択"),[1,2]],
+            [t("Edição","編集"),[5,8,6,7]], [t("Histórico","履歴"),[9,10]], [t("Geral","一般"),[11,12,13]]
+        ];
         host.innerHTML=`<button type="button" aria-label="${title}" aria-expanded="false" aria-controls="shortcutList">?</button>
             <div id="shortcutList" hidden role="region" aria-label="${title}" tabindex="0">
-            <strong>${title}</strong>${items.map(([key,pt,ja])=>`<div><kbd>${key}</kbd><span>${t(pt,ja)}</span></div>`).join("")}</div>`;
+            <strong>${title}</strong>${groups.map(([name,indices])=>`<h4>${name}</h4>`+indices.map(i=>{
+                const [key,pt,ja]=items[i];
+                return `<div><kbd>${key}</kbd><span>${t(pt,ja)}</span></div>`;
+            }).join("")).join("")}</div>`;
         $("editTools").querySelector(".edit-info").append(host);
         const button=host.firstElementChild, panel=host.lastElementChild;
-        let pinned=false;
-        function show(open){
-            button.setAttribute("aria-expanded",String(open));
-            panel.hidden=!open;
-            if(!open){pinned=false;return}
-            const rect=button.getBoundingClientRect();
-            const above=rect.top>innerHeight-rect.bottom;
-            panel.style.bottom=above?"100%":"auto";
-            panel.style.top=above?"auto":"100%";
-            panel.style.maxHeight=Math.max(80,(above?rect.top:innerHeight-rect.bottom)-14)+"px";
+        const native=typeof panel.showPopover==="function";
+        if(native)panel.popover="manual";
+        else document.body.append(panel);
+        let pinned=false, leaveTimer;
+        function position(){
+            if(panel.hidden)return;
+            const r=button.getBoundingClientRect();
+            if(!button.isConnected||r.bottom<0||r.top>innerHeight)return show(false);
+            panel.style.maxHeight=Math.max(60,innerHeight-24)+"px";
+            const w=panel.offsetWidth,h=panel.offsetHeight;
+            const left=r.left>w+16?r.left-w-5:Math.max(8,Math.min(r.right-w,innerWidth-w-8));
+            const top=r.left>w+16?r.top-h/2:(r.bottom+h+12<innerHeight?r.bottom+4:r.top-h-4);
+            panel.style.left=left+"px";
+            panel.style.top=Math.max(8,Math.min(top,innerHeight-h-10))+"px";
         }
-        host.onmouseenter=()=>show(true);
-        host.onmouseleave=()=>{if(!pinned&&!panel.contains(document.activeElement))show(false)};
+        function show(open){
+            clearTimeout(leaveTimer);
+            button.setAttribute("aria-expanded",String(open));
+            if(!open){
+                pinned=false;
+                if(native&&panel.matches(":popover-open"))panel.hidePopover();
+                panel.hidden=true;
+                return;
+            }
+            panel.hidden=false;
+            if(native&&!panel.matches(":popover-open"))panel.showPopover();
+            position();
+        }
+        for(const node of [button,panel]){
+            node.onmouseenter=()=>show(true);
+            node.onmouseleave=()=>{leaveTimer=setTimeout(()=>{
+                if(!pinned&&!panel.contains(document.activeElement))show(false)
+            },160)};
+            node.onfocusout=e=>{if(e.relatedTarget!==button&&!panel.contains(e.relatedTarget))show(false)};
+        }
         button.onfocus=()=>show(true);
         button.onclick=()=>{pinned=!pinned;show(pinned)};
-        host.onfocusout=e=>{if(!host.contains(e.relatedTarget))show(false)};
         host.dismiss=()=>show(false);
+        window.addEventListener("resize",position);
+        document.addEventListener("scroll",position,true);
+        host.dispose=()=>{
+            show(false);panel.remove();
+            window.removeEventListener("resize",position);
+            document.removeEventListener("scroll",position,true);
+        };
     }
     function tools(){
         const b=btn;
         if(state.locale==="ja-JP"){
-            const labels=["月","選択日","シフト","セクター","画面解像度","切替間隔（秒）"];
+            const labels=["月","選択日","シフト","セクター","画面解像度"];
             document.querySelectorAll(".toolbar-grid .field span").forEach((el,i)=>el.textContent=labels[i]);
             const sums=["作業者","配置済","有休","欠勤","遅刻","早退","研修","ペア"];
             document.querySelectorAll(".summary-card span").forEach((el,i)=>el.textContent=sums[i]);
@@ -381,13 +422,14 @@ const planner = (() => {
             table.tHead.rows[0].cells[0].textContent="グループ";table.tHead.rows[0].cells[1].textContent="氏名";
             document.querySelector(".legend-off").textContent="休：休み";document.querySelector(".legend-trainee").textContent="#：研修";
         }
+        $("shortcutHelp")?.dispose();
         $("editTools").innerHTML=`<div class="edit-bar">
         ${b("undo","↶",t("Desfazer","元に戻す")+" · Ctrl+Z")}${b("redo","↷",t("Refazer","やり直し")+" · Ctrl+Y")}
         ${b("copy",t("Copiar","コピー"))}${b("paste",t("Colar","貼り付け"))}${b("clear",t("Limpar","クリア"))}
         ${b("palette",t("Locais","配置先"))}${b("cycle",t("Criar ciclo","サイクル作成"))}${b("reuse",t("Repetir / copiar","繰り返し"))}
         ${b("totals",t("Distribuição","配置数"))}
         <input id="findOp" type="search" placeholder="${t("Nome, FJ, local…","氏名・FJ・場所…")}" aria-label="${t("Buscar","検索")}">
-        <select id="quick" aria-label="${t("Filtrar","絞り込み")}">${[t("Todos","全員"),t("Sem local","未配置"),"Relief",t("Treino","研修"),t("Alterados","変更あり"),t("Revisar","要確認"),"GL"].map((v,i)=>`<option value="${i}">${v}</option>`).join("")}</select>
+        <select id="quick" aria-label="${t("Filtrar","絞り込み")}">${[t("Todos","全員"),t("Sem local","未配置"),"Relief",t("Treino","研修"),t("Alterados","変更あり"),t("Revisar","要確認"),t("Liderança","リーダー")].map((v,i)=>`<option value="${i}">${v}</option>`).join("")}</select>
         <select id="density" aria-label="${t("Densidade","表示密度")}">${[t("Compacto","狭い"),t("Normal","標準"),t("Confortável","広い")].map((v,i)=>`<option value="${i}">${v}</option>`).join("")}</select>
         ${b("colors",t("Cores","色"))}${b("focus",t("Foco","集中")+" F11")}${b("save",t("Salvar","保存"))}</div>
         <div id="palette" class="edit-bar" hidden><input id="findLocal" type="search" placeholder="${t("Buscar local","場所検索")}">${b("stop",t("Selecionar","選択"))}${b("erase",t("Borracha","消しゴム"))}<div id="swatches"></div></div>
@@ -475,7 +517,7 @@ const planner = (() => {
         if($("btnSaveMonth").disabled)return;
         if(id==="undo"||id==="redo"){history(id==="undo");return}
         if(id==="erase"||id.startsWith("local-")){
-            const next=id==="erase"?"":code(locals.find(l=>l.id===+id.slice(6)).shortCode);
+            const next=id==="erase"?"":code(locals.find(l=>String(l.id)===id.slice(6)).shortCode);
             const fill=brush===null&&selected.size>1;brush=next;if(fill)paint();status();return
         }
         if(!active){$("feedback").textContent=t("Selecione uma célula.","セルを選択してください。");return}
@@ -497,7 +539,7 @@ const planner = (() => {
             if(!c){out++;continue}
             if(protectedCell(c)||(!excel&&special(c))){locked++;continue}
             if(c.value===v)continue;
-            if(unknown(c,v)){invalid++;if(!excel||c.hasAttribute("data-relief"))continue}
+            if(unknown(c,v)){invalid++;if(!excel||leadership(v)||c.hasAttribute("data-relief"))continue}
             if(c.value)replace++;
             valid.push([c,v])
         }
@@ -507,6 +549,7 @@ const planner = (() => {
         apply(valid)
     }
     function dialog(title,content){
+        $("shortcutHelp")?.dismiss();
         const d=document.createElement("dialog");d.className="edit-dialog";
         d.innerHTML=`<div class="edit-bar"><h2>${title}</h2><button class="dismiss" aria-label="${t("Fechar","閉じる")}">×</button></div>${content}`;
         d.querySelector(".dismiss").onclick=()=>d.close();d.onclose=()=>d.remove();document.body.append(d);d.showModal();return d
@@ -535,7 +578,7 @@ const planner = (() => {
             const c=r.cells[state.selectedDay-1],v=c?.value||"";
             const local=locals.find(l=>code(l.shortCode)===v.replace(/#$/,""));
             const text=[r.id,r.op.name,r.op.nameJp,r.op.groupName,r.meta.groupName,r.daily?.profileCode,r.meta.isLeader?"GL":"",v,local?.name,local?.area].join(" ");
-            const ok=code(text).includes(term)&&[true,c&&!v&&!protectedCell(c),c?.hasAttribute("data-relief"),v.endsWith("#"),r.cells.some(changed),r.cells.some(x=>x.classList.contains("invalid")||x.classList.contains("review-cell")||!x.value&&!protectedCell(x)),r.meta.isLeader][quick];
+            const ok=code(text).includes(term)&&[true,c&&!v&&!protectedCell(c),c?.hasAttribute("data-relief"),v.endsWith("#"),r.cells.some(changed),r.cells.some(x=>x.classList.contains("invalid")||x.classList.contains("review-cell")||!x.value&&!protectedCell(x)),r.meta.canLead||r.meta.isLeader][quick];
             r.tr.hidden=!ok;return ok
         });
         for(const g of table.querySelectorAll(".group-row")){
@@ -612,7 +655,7 @@ const planner = (() => {
         } catch { /* Continue with the current selection if browser storage is unavailable. */ }
         for(const c of chosen[0].cells.slice(b.left,b.right+1)){
             if(!selected.has(c)||special(c))continue;
-            const local=locals.find(l=>code(l.shortCode)===c.value&&c.row.allowed.includes(l.sectorId));
+            const local=locals.find(l=>code(l.shortCode)===c.value&&canUse(c.row,l));
             if(!local)continue;
             if(steps.at(-1)?.id===local.id)steps.at(-1).days++;else steps.push({id:local.id,days:1})
         }
@@ -662,7 +705,7 @@ const planner = (() => {
         function reorder(i,j){if(i>=0&&j>=0&&j<steps.length){steps.splice(j,0,steps.splice(i,1)[0]);draw()}}
         $("steps").oninput=e=>{
             const step=steps[+e.target.closest(".step").dataset.index];
-            if(e.target.matches("select"))step.id=+e.target.value;else step.days=+e.target.value;length()
+            if(e.target.matches("select"))step.id=leadership(e.target.value)?e.target.value:+e.target.value;else step.days=+e.target.value;length()
         };
         $("steps").ondragstart=e=>{dragIndex=+e.target.closest(".step").dataset.index;e.dataTransfer.setData("text/plain",dragIndex)};
         $("steps").ondragover=e=>e.preventDefault();
@@ -722,14 +765,14 @@ const planner = (() => {
                     let v;
                     if(cycle){
                         const local=sequence[cursor++%sequence.length];
-                        if(!r.allowed.includes(local.sectorId)){skipped++;continue}
+                        if(!canUse(r,local)){skipped++;continue}
                         v=code(local.shortCode)
                     }else if(prev){
                         let index=day-1;
                         if(kind==="weekday")index+=(new Date(current.year,current.month-1,1).getDay()-new Date(oldPlan.year,oldPlan.month-1,1).getDay()+7)%7;
                         const src=prior.get(r.id)?.cells[index];
-                        if(!src||src.isHolidayWork||src.isTrainee||src.pairKey||/^(有|欠|休)$/.test(src.assignmentCode)||!src.isLineupActive||!src.localId||src.sourceSectorId&&src.sourceSectorId!==current.sectorId){skipped++;continue}
-                        const local=locals.find(l=>l.id===src.localId&&r.allowed.includes(l.sectorId));
+                        if(!src||src.isHolidayWork||src.isTrainee||src.pairKey||/^(有|欠|休)$/.test(src.assignmentCode)||!src.isLineupActive||(!src.localId&&!leadership(src.assignmentCode))||src.sourceSectorId&&src.sourceSectorId!==current.sectorId){skipped++;continue}
+                        const local=locals.find(l=>l.id===(leadership(src.assignmentCode)?code(src.assignmentCode):src.localId)&&canUse(r,l));
                         if(!local){skipped++;continue}v=code(local.shortCode)
                     }else{
                         const start=+$("srcDay").value,end=+$("srcEnd").value;

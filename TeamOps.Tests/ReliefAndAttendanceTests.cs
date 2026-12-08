@@ -26,6 +26,27 @@ public sealed class ReliefAndAttendanceTests
         Assert.Contains(service.GetInitialPayload(2,sector).Locals, l => l.SectorId == sector && l.ShortCode == "P01");
         HaidaiMonthlyOperatorPlan[] ReadMonth() => service.GetMonthlyPlan(2026,12,2,sector,[sector]).Groups
             .SelectMany(g => g.Operators).Where(o => o.CodigoFJ.StartsWith("HAI-")).ToArray();
+        conn.Execute("UPDATE Operators SET IsLeader=1 WHERE CodigoFJ='HAI-01'");
+        void Assign(string fj,string value) =>
+            service.SaveMonthlyPlan(new(2026,12,2,sector,[new(fj,1,value,false)]),[sector]);
+        Assign("HAI-01","P01");
+        Assign("HAI-01","kL");
+        var leader=ReadMonth().Single(x=>x.CodigoFJ=="HAI-01").Cells[0];
+        Assert.Null(leader.LocalId);
+        Assert.Equal("KL",leader.AssignmentCode);
+        Assert.Throws<InvalidOperationException>(()=>Assign("HAI-02","GL"));
+        var local=conn.QuerySingle<int>("SELECT Id FROM Locals WHERE SectorId=@sector AND ShortCode='P01'",new{sector});
+        service.SaveAssignment(new(new(2026,12,1),2,sector,"HAI-01",local,"gl","",false,"",false,"",false),[sector]);
+        var board=service.GetBoard(new DateTime(2026,12,1),2,sector,[sector]);
+        var gl=Assert.Single(HaidaiHtmlRenderer.Leaders(board));
+        Assert.Null(gl.LocalId);
+        Assert.False(gl.CountsTowardKousu);
+        Assert.Equal("GL",gl.AssignmentCode);
+        Assert.Equal(1,board.Summary.AssignedCount);
+        Assert.Empty(board.Areas.SelectMany(a=>a.Locations).SelectMany(l=>l.Operators));
+        Assign("HAI-01","KL");
+        Assign("HAI-01","P01");
+        Assert.Equal(local,ReadMonth().Single(x=>x.CodigoFJ=="HAI-01").Cells[0].LocalId);
         var edits = ReadMonth().SelectMany(o => o.Cells.Select(c =>
             new HaidaiMonthlySaveCell(o.CodigoFJ,c.Day,c.Day % 7 == 0 ? "休" : "P01",false,0,c.Revision))).ToArray();
         Assert.Equal(930,edits.Length);
