@@ -201,6 +201,7 @@
     <None Update="ui\mastercard-report\style.css">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
+    <None Update="ui\haidai\editor.*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="ui\haidai\app.js">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>

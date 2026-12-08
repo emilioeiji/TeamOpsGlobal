@@ -63,6 +63,8 @@ namespace TeamOps.UI.Services
                         COALESCE(NameJp, '') AS NameJp,
                         COALESCE(NULLIF(ShortCode, ''), NULLIF(NamePt, ''), NULLIF(NameJp, ''), 'L' || Id) AS ShortCode,
                         HaidaiAreaId,
+                        COALESCE((SELECT NamePt FROM HaidaiAreas WHERE Id=Locals.HaidaiAreaId AND SectorId=Locals.SectorId), '') AS AreaPt,
+                        COALESCE((SELECT NameJp FROM HaidaiAreas WHERE Id=Locals.HaidaiAreaId AND SectorId=Locals.SectorId), '') AS AreaJp,
                         COALESCE(SortOrder, 0) AS SortOrder,
                         COALESCE(IsActive, 1) AS IsActive
                     FROM Locals
@@ -287,7 +289,12 @@ namespace TeamOps.UI.Services
                                     record?.IsTrainee ?? false,
                                     record?.IsLineupActive ?? false,
                                     record?.IsHolidayWork ?? false,
-                                    status, record?.SectorId, op.IsRelief, Revision(record));
+                                    status, record?.SectorId, op.IsRelief, Revision(record))
+                                {
+                                    PairKey = record?.PairKey ?? "",
+                                    HasTrainer = !string.IsNullOrWhiteSpace(record?.TrainerCodigoFJ),
+                                    CountsTowardKousu = record?.CountsTowardKousu ?? true
+                                };
                             })
                             .ToList();
 
@@ -498,6 +505,8 @@ namespace TeamOps.UI.Services
                     }
                 }
                 var existing = dayAssignments.FirstOrDefault(row => row.SectorId == storageSectorId);
+                if (!isRelief && cell.ExpectedRevision != null && Revision(existing) != cell.ExpectedRevision)
+                    throw new InvalidOperationException($"Escala alterada · {cell.OperatorCodigoFJ} · {dateIso} / 配置が変更されました。再読込してください。");
                 var foreign = dayAssignments.Where(row => row.SectorId != storageSectorId).ToList();
                 if (foreign.Count > 0)
                 {
@@ -4166,6 +4175,8 @@ namespace TeamOps.UI.Services
 
     public sealed class HaidaiLocalLookup
     {
+        public string AreaPt { get; set; } = "";
+        public string AreaJp { get; set; } = "";
         public int Id { get; set; }
         public int SectorId { get; set; }
         public string Name { get; set; } = string.Empty;
@@ -4217,7 +4228,12 @@ namespace TeamOps.UI.Services
         bool IsTrainee,
         bool IsLineupActive,
         bool IsHolidayWork,
-        string Status, int? SourceSectorId, bool IsRelief, string Revision);
+        string Status, int? SourceSectorId, bool IsRelief, string Revision)
+    {
+        public string PairKey { get; init; } = "";
+        public bool HasTrainer { get; init; }
+        public bool CountsTowardKousu { get; init; } = true;
+    }
 
     public sealed record HaidaiMonthlySaveRequest(
         int Year,

@@ -8,6 +8,42 @@ namespace TeamOps.Tests;
 public sealed class ReliefAndAttendanceTests
 {
     [Fact]
+    public void MonthlyPlannerRoundTripsThirtyOperatorsAndRollsBackStaleBatch()
+    {
+        using var db = new DatabaseTestContext();
+        using var conn = db.Factory.CreateOpenConnection();
+        var sector = conn.QuerySingle<int>("SELECT Id FROM Sectors WHERE Code='DAD'");
+        conn.Execute("""
+            INSERT OR IGNORE INTO Shifts(Id,NamePt,NameJp) VALUES(2,'Noite','夜勤');
+            INSERT OR IGNORE INTO Groups(Id,NamePt,NameJp) VALUES(1,'Equipe','組');
+            INSERT INTO Locals(NamePt,NameJp,ShortCode,SectorId) VALUES('Posto','工程','P01',@sector);
+            """, new { sector });
+        conn.Execute("""
+            INSERT INTO Operators(CodigoFJ,NameRomanji,NameNihongo,ShiftId,GroupId,SectorId,StartDate,OperatorType)
+            VALUES(@fj,@fj,'作業者',2,1,@sector,'2020-01-01','Regular');
+            """, Enumerable.Range(1,30).Select(i => new { fj = $"HAI-{i:00}", sector }));
+        var service = new HaidaiModuleService(db.Factory);
+        Assert.Contains(service.GetInitialPayload(2,sector).Locals, l => l.SectorId == sector && l.ShortCode == "P01");
+        HaidaiMonthlyOperatorPlan[] ReadMonth() => service.GetMonthlyPlan(2026,12,2,sector,[sector]).Groups
+            .SelectMany(g => g.Operators).Where(o => o.CodigoFJ.StartsWith("HAI-")).ToArray();
+        var edits = ReadMonth().SelectMany(o => o.Cells.Select(c =>
+            new HaidaiMonthlySaveCell(o.CodigoFJ,c.Day,c.Day % 7 == 0 ? "休" : "P01",false,0,c.Revision))).ToArray();
+        Assert.Equal(930,edits.Length);
+        service.SaveMonthlyPlan(new(2026,12,2,sector,edits),[sector]);
+        var saved = ReadMonth();
+        Assert.Equal(810,saved.SelectMany(r => r.Cells).Count(c => c.AssignmentCode == "P01"));
+        Assert.Equal(120,saved.SelectMany(r => r.Cells).Count(c => c.AssignmentCode == "休"));
+        var first = saved[0];
+        var changes = new HaidaiMonthlySaveCell[] {
+            new(first.CodigoFJ,1,"休",false,0,first.Cells[0].Revision),
+            new(first.CodigoFJ,2,"休",false,0,first.Cells[1].Revision)
+        };
+        service.SaveMonthlyPlan(new(2026,12,2,sector,[changes[1]]),[sector]);
+        Assert.Throws<InvalidOperationException>(() => service.SaveMonthlyPlan(new(2026,12,2,sector,changes),[sector]));
+        Assert.Equal("P01",ReadMonth().Single(o => o.CodigoFJ == first.CodigoFJ).Cells[0].AssignmentCode);
+    }
+
+    [Fact]
     public void ReliefUsesDestinationOnlyOnAssignedDate()
     {
         using var db = new DatabaseTestContext();
@@ -28,6 +64,12 @@ public sealed class ReliefAndAttendanceTests
             service.SaveMonthlyPlan(new(2026, 11, 2, sector, [new(fj, day, code, false)]), [permission]);
         Save("R", dad, 29, "PD", dad);
         Save("R", home, 30, "PG", home);
+        Save("S", dad, 29, "PD", dad);
+        var regular = service.GetMonthlyPlan(2026, 11, 2, dad, [dad]).Groups.SelectMany(g => g.Operators)
+            .Single(o => o.CodigoFJ == "S").Cells.Single(c => c.Day == 29);
+        var edit = new HaidaiMonthlySaveRequest(2026, 11, 2, dad, [new("S", 29, "休", false, 0, regular.Revision)]);
+        service.SaveMonthlyPlan(edit, [dad]);
+        Assert.Throws<InvalidOperationException>(() => service.SaveMonthlyPlan(edit, [dad]));
         Save("S", dad, 29, "PD", dad);
         Assert.Throws<InvalidOperationException>(() => Save("R", home, 29, "PG", home));
         Assert.Throws<UnauthorizedAccessException>(() => Save("S", home, 30, "PG", home));

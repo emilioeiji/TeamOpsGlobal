@@ -38,12 +38,14 @@ window.chrome?.webview?.addEventListener("message", event => {
         if (data.dateIso && data.dateIso !== buildSelectedDateIso(month.year, month.month, state.selectedDay)) return;
     }
     switch (payload.type) {
+        case "previous_plan": planner.previous(data); break;
+        case "request_close": planner.close(); break;
         case "day_saved":
             state.detailDirty = false;
-            if (state.pendingSector && payload.sectorId === state.monthPlan?.sectorId) switchSector(state.pendingSector);
+            planner.saved();
             break;
         case "month_saved":
-            if (state.pendingSector && payload.sectorId === state.monthPlan?.sectorId) switchSector(state.pendingSector);
+            planner.saved();
             break;
         case "init":
             hydrateInit(payload.data || {});
@@ -56,6 +58,7 @@ window.chrome?.webview?.addEventListener("message", event => {
             hydrateBoard(payload.data || {});
             break;
         case "notify":
+            planner.notified();
             showNotice(payload.data?.message || "", "success");
             break;
         case "export_result":
@@ -69,7 +72,7 @@ window.chrome?.webview?.addEventListener("message", event => {
             hideLoading();
             break;
         case "error":
-            state.pendingSector = null;
+            planner.resetPending();
             document.querySelector("main").inert = false;
             hideLoading();
             showNotice(payload.message || "Erro inesperado.", "error");
@@ -78,75 +81,10 @@ window.chrome?.webview?.addEventListener("message", event => {
 });
 
 function bindEvents() {
-    document.getElementById("btnRefresh").addEventListener("click", () => refreshContext(true));
-    document.getElementById("btnSaveMonth").addEventListener("click", saveMonthPlan);
+    planner.bind();
     document.getElementById("btnExport").addEventListener("click", () => exportHtml(false));
     document.getElementById("btnExportShift").addEventListener("click", () => exportHtml(true));
     document.getElementById("btnPreview").addEventListener("click", previewHtml);
-    document.getElementById("monthPicker").addEventListener("change", () => refreshContext(false));
-    document.getElementById("dayPicker").addEventListener("change", onDayChanged);
-    document.getElementById("shiftPicker").addEventListener("change", () => refreshContext(false));
-    document.getElementById("sectorPicker").addEventListener("change", event => {
-        const next = Number(event.target.value);
-        if (state.monthPlan && (state.detailDirty || changedCells().length)) {
-            event.target.value = state.monthPlan.sectorId;
-            const dialog = document.getElementById("sectorDialog");
-            dialog.returnValue = "cancel";
-            dialog.onclose = () => {
-                if (dialog.returnValue === "discard") switchSector(next);
-                if (dialog.returnValue === "save") {
-                    if (state.detailDirty && changedCells().length) {
-                        showNotice("Salve ou descarte a edição diária antes da troca. / 日別編集を確認してください。", "warning");
-                        return;
-                    }
-                    state.pendingSector = next;
-                    document.querySelector("main").inert = true;
-                    if (state.detailDirty) saveDetail(document.getElementById("selectedDetailHost"));
-                    else saveMonthPlan();
-                }
-            };
-            dialog.showModal();
-        } else switchSector(next);
-    });
-    document.getElementById("plannerTable").addEventListener("dblclick", event => {
-        const cell = event.target.closest("[data-relief]");
-        if (cell) chooseRelief(cell);
-    });
-    document.getElementById("plannerTable").addEventListener("keydown", event => {
-        if (event.key === "F2" && event.target.hasAttribute("data-relief")) {
-            event.preventDefault();
-            chooseRelief(event.target);
-        }
-    });
-
-    document.getElementById("plannerTable").addEventListener("focusin", event => {
-        const input = event.target.closest(".plan-cell");
-        if (!input) {
-            return;
-        }
-
-        selectPlannerCell(input.dataset.op, Number(input.dataset.day || 1), true);
-    });
-
-    document.getElementById("plannerTable").addEventListener("click", event => {
-        const input = event.target.closest(".plan-cell");
-        if (!input) {
-            return;
-        }
-
-        selectPlannerCell(input.dataset.op, Number(input.dataset.day || 1), true);
-    });
-
-    document.getElementById("plannerTable").addEventListener("input", event => {
-        const input = event.target.closest(".plan-cell");
-        if (!input) {
-            return;
-        }
-
-        normalizeCellValue(input);
-    });
-
-    document.getElementById("plannerTable").addEventListener("paste", handlePlannerPaste);
 
     const details = document.getElementById("selectedDetailHost");
     details.addEventListener("input", () => { state.detailDirty = true; });
@@ -240,7 +178,9 @@ function bindEvents() {
             return;
         }
 
+        if (state.detailDirty) return planner.warnDay();
         state.selectedOperatorCodigoFJ = row.dataset.selectOp || "";
+        planner.jump(state.selectedOperatorCodigoFJ, state.selectedDay);
         renderDetail();
         highlightPlannerSelection();
     });
@@ -259,6 +199,7 @@ function hydrateInit(data) {
         document.getElementById("btnExport").textContent = "全シフトを出力";
         document.getElementById("btnExportShift").textContent = "選択したシフトを出力";
     }
+    state.userId = data.userId ?? data.currentUser;
     state.currentUser = data.currentUser || "-";
     state.currentOperatorName = data.currentOperatorName || "-";
     state.shifts = data.shifts || [];
@@ -286,10 +227,13 @@ function hydrateMonthPlan(data) {
     document.getElementById("btnSaveMonth").disabled = !state.sectors.find(s => s.id === data.sectorId)?.canEdit;
     syncDayPicker(data.days || []);
     renderPlanner(data);
+    planner.mount(data);
 }
 
 function hydrateBoard(data) {
+    if (state.detailDirty && !planner.acceptBoard()) return;
     state.board = data;
+    planner.board(data);
     document.getElementById("movementLog").hidden = true;
     setText("lineLeaders", data.lineLeaders?.length ? "GL · " + data.lineLeaders.join(" · ") : "");
 
@@ -315,6 +259,7 @@ function hydrateBoard(data) {
         state.selectedOperatorCodigoFJ = rows[0]?.codigoFJ || "";
     }
 
+    planner.syncActive();
     renderDetail();
     renderDayOverview();
     renderAreaTotals(data.areaTotals || []);
@@ -327,6 +272,7 @@ function refreshContext(forceBoardRefresh) {
     const shiftId = Number(document.getElementById("shiftPicker").value || 0);
     const sectorId = Number(document.getElementById("sectorPicker").value || 0);
     const selectedDate = buildSelectedDateIso(month.year, month.month, state.selectedDay);
+    if (!state.monthPlan) document.getElementById("dayPicker").replaceChildren();
 
     post({
         action: "load_month_plan",
@@ -362,10 +308,12 @@ function refreshBoard() {
 }
 
 function switchSector(next) {
-    state.pendingSector = null;
+    planner.resetPending();
     document.querySelector("main").inert = false;
     document.getElementById("sectorPicker").value = next;
     state.monthPlan = state.board = null;
+    document.getElementById("editTools").replaceChildren();
+    document.getElementById("btnSaveMonth").disabled = true;
     state.detailDirty = false;
     document.getElementById("movementLog").hidden = true;
     state.selectedOperatorCodigoFJ = "";
@@ -400,10 +348,7 @@ function chooseRelief(cell) {
         if (!local) return;
         const destination = allowed.find(s => s.id === local.sectorId).name + " / " + local.shortCode;
         if (cell.value && !confirm(`${op.name} · ${cell.value} → ${destination} · Transferir? / 変更しますか？`)) return;
-        cell.dataset.target = local.id;
-        cell.readOnly = true;
-        cell.value = destination;
-        cell.title = destination;
+        planner.transfer(cell, local.id, destination);
     };
     dialog.showModal();
 }
@@ -414,6 +359,7 @@ function changedCells() {
 }
 
 function saveMonthPlan() {
+    if (document.getElementById("btnSaveMonth").disabled) return;
     const month = getSelectedMonth();
     const plan = state.monthPlan;
     if (!plan || plan.sectorId !== Number(document.getElementById("sectorPicker").value)
@@ -423,7 +369,7 @@ function saveMonthPlan() {
         .map(input => ({
         operatorCodigoFJ: input.dataset.op,
         day: Number(input.dataset.day || 0),
-        revision: input.dataset.revision,
+        revision: input.dataset.revision || undefined,
         targetLocalId: Number(input.dataset.target || 0),
         assignmentCode: state.locals.find(l => l.id === Number(input.dataset.target))?.shortCode ?? String(input.value || "").trim().toUpperCase(),
         isHolidayWork: input.dataset.isHolidayWork === "true"
@@ -500,7 +446,12 @@ function renderPlanner(plan) {
 
     document.getElementById("plannerMeta").textContent = `${groups.length} grupo(s), ${days.length} dia(s) no mes. Clique em uma celula para editar o detalhe diario.`;
 
-    const headDays = days.map(day => `<th>${day}</th>`).join("");
+    const headDays = days.map(day => {
+        const date = new Date(plan.year,plan.month-1,day);
+        const week = date.getDay();
+        const label = state.locale === "ja-JP" ? "日月火水木金土"[week] : ["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"][week];
+        return `<th class="${week===1?"week-start":""} ${date.toDateString()===new Date().toDateString()?"today":""}">${day}<small>${label}</small></th>`;
+    }).join("");
     const body = groups.map(group => {
         const operators = sortMonthOperatorsForSelectedDay(group.operators || []);
         const rows = operators.map(operator => {
@@ -511,9 +462,9 @@ function renderPlanner(plan) {
                 const value = escapeAttr(external && sector && code && !code.toUpperCase().startsWith(sector.name.toUpperCase())
                     ? sector.name + " / " + code : code);
                 const locked = external || !state.sectors.find(s => s.id === plan.sectorId)?.canEdit;
-                const relief = cell.isRelief ? `data-relief data-revision="${cell.revision}" data-source="${cell.sourceSectorId || plan.sectorId}" title="${value} · F2 / Relief"` : "";
+                const relief = cell.isRelief ? `data-relief data-source="${cell.sourceSectorId || plan.sectorId}" title="${value} · F2 / Relief"` : "";
                 const classes = buildPlanCellClasses(cell.assignmentCode || "", cell.status || "", cell.isHolidayWork);
-                return `<td class="day-cell"><input ${relief} ${locked ? "readonly" : ""} class="plan-cell ${classes} ${external ? "external" : ""}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-original-holiday-work="${cell.isHolidayWork ? "true" : "false"}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
+                return `<td class="day-cell"><input ${relief} ${locked ? "readonly" : ""} data-revision="${escapeAttr(cell.revision || "")}" class="plan-cell ${classes} ${external ? "external" : ""}" data-op="${escapeAttr(operator.codigoFJ)}" data-day="${cell.day}" data-status="${escapeAttr(cell.status || "")}" data-original-holiday-work="${cell.isHolidayWork ? "true" : "false"}" data-is-holiday-work="${cell.isHolidayWork ? "true" : "false"}" value="${value}" spellcheck="false"></td>`;
             }).join("");
 
             return `
@@ -600,7 +551,7 @@ function renderDetail() {
 
     const movementHistory = renderMovementHistory(row);
     const selectedCell = document.querySelector(`.plan-cell[data-op="${cssEscape(row.codigoFJ)}"][data-day="${state.selectedDay}"]`);
-    host.inert = !state.sectors.find(s => s.id === sectorId)?.canEdit || Boolean(selectedCell?.classList.contains("external"));
+    planner.lockDetail(selectedCell);
 
     host.dataset.op = row.codigoFJ;
     host.innerHTML = `
@@ -757,50 +708,6 @@ function highlightPlannerSelection() {
     if (input) {
         input.classList.add("cell-selected");
     }
-}
-
-function handlePlannerPaste(event) {
-    const input = event.target.closest(".plan-cell");
-    if (!input || !state.monthPlan) {
-        return;
-    }
-
-    const text = event.clipboardData?.getData("text/plain") || "";
-    if (!text.trim()) {
-        return;
-    }
-
-    event.preventDefault();
-
-    const operatorRows = flattenMonthOperators(state.monthPlan);
-    const rowIndex = operatorRows.findIndex(item => item.codigoFJ === input.dataset.op);
-    const startDay = Number(input.dataset.day || 1);
-    if (rowIndex < 0 || startDay <= 0) {
-        return;
-    }
-
-    const lines = text.replaceAll("\r", "").split("\n").filter((line, index, all) => {
-        return line.length > 0 || index < all.length - 1;
-    });
-
-    lines.forEach((line, lineOffset) => {
-        const values = line.split("\t");
-        values.forEach((value, colOffset) => {
-            const targetRow = operatorRows[rowIndex + lineOffset];
-            const targetDay = startDay + colOffset;
-            if (!targetRow || !targetDay) {
-                return;
-            }
-
-            const targetInput = document.querySelector(`.plan-cell[data-op="${cssEscape(targetRow.codigoFJ)}"][data-day="${targetDay}"]`);
-            if (!targetInput || targetInput.readOnly) {
-                return;
-            }
-
-            targetInput.value = String(value || "").trim().toUpperCase();
-            normalizeCellValue(targetInput);
-        });
-    });
 }
 
 function saveDetail(container) {
@@ -1536,6 +1443,7 @@ function hideLoading() {
 }
 
 function post(payload) {
+    if (!planner.allow(payload.action)) return;
     window.chrome?.webview?.postMessage(payload);
 }
 

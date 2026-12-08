@@ -36,6 +36,7 @@ namespace TeamOps.UI.Forms
 
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text = L("Haidai", "Haidai");
+            WindowState = FormWindowState.Maximized;
             Width = 1480;
             Height = 940;
             StartPosition = FormStartPosition.CenterParent;
@@ -47,6 +48,16 @@ namespace TeamOps.UI.Forms
 
             Controls.Add(_webView);
             InitializeWebView();
+        }
+
+        private bool _allowClose, _editorReady;
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            if (!_editorReady || _allowClose || e.Cancel || e.CloseReason != CloseReason.UserClosing ||
+                _webView.CoreWebView2 is not { } core || core.Source != "https://app/index.html") return;
+            e.Cancel = true;
+            PostJson(new { type = "request_close" });
         }
 
         private async void InitializeWebView()
@@ -80,7 +91,16 @@ namespace TeamOps.UI.Forms
 
                 switch (action)
                 {
+                    case "allow_close":
+                        _allowClose = true;
+                        BeginInvoke(new Action(Close));
+                        break;
+                    case "previous_plan":
+                        var previous = new DateTime(ReadInt(root, "year"), ReadInt(root, "month"), 1).AddMonths(-1);
+                        SendMonthlyPlan(previous.Year, previous.Month, ReadInt(root, "shiftId"), ReadInt(root, "sectorId"), true);
+                        break;
                     case "load":
+                        _editorReady = true;
                         SendInit();
                         break;
 
@@ -190,6 +210,7 @@ namespace TeamOps.UI.Forms
                 data = new
                 {
                     locale = Program.CurrentLocale,
+                    userId = _currentUser.Id,
                     currentUser = _currentUser.Name,
                     currentOperatorName = _currentOperator.NameRomanji,
                     sharedSectorTopology = new
@@ -217,6 +238,7 @@ namespace TeamOps.UI.Forms
                         id = item.Id,
                         sectorId = item.SectorId,
                         name = item.Name,
+                        area = Program.CurrentLocale == "ja-JP" && item.AreaJp.Length > 0 ? item.AreaJp : item.AreaPt,
                         shortCode = item.ShortCode
                     }),
                     operators = init.Operators
@@ -237,7 +259,7 @@ namespace TeamOps.UI.Forms
             });
         }
 
-        private void SendMonthlyPlan(int year, int month, int shiftId, int sectorId)
+        private void SendMonthlyPlan(int year, int month, int shiftId, int sectorId, bool previous = false)
         {
             if (shiftId <= 0)
             {
@@ -260,7 +282,7 @@ namespace TeamOps.UI.Forms
 
             PostJson(new
             {
-                type = "month_plan",
+                type = previous ? "previous_plan" : "month_plan",
                 data = new
                 {
                     year = plan.Year,
@@ -289,6 +311,9 @@ namespace TeamOps.UI.Forms
                                 isTrainee = cell.IsTrainee,
                                 isLineupActive = cell.IsLineupActive,
                                 isHolidayWork = cell.IsHolidayWork,
+                                pairKey = cell.PairKey,
+                                hasTrainer = cell.HasTrainer,
+                                countsTowardKousu = cell.CountsTowardKousu,
                                 status = cell.Status, sourceSectorId = cell.SourceSectorId, isRelief = cell.IsRelief, revision = cell.Revision
                             })
                         })

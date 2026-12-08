@@ -1,0 +1,124 @@
+[hidden]{display:none!important}
+.page-shell,.planner-card{min-width:0}
+.planner-card{padding:8px 12px}
+.planner-head,.planner-head h2,.planner-head p{margin:0}
+.planner-head h2{font-size:17px}
+.planner-head>div:first-child{display:flex;align-items:center;gap:12px}
+.planner-head p{font-size:13px}
+.planner-head{margin-bottom:6px}
+.header-bar{padding:6px 16px}
+.summary-card{display:flex;align-items:center;justify-content:space-between;padding:5px 10px}
+.summary-card strong{font-size:19px;margin:0}
+.page-shell{gap:6px;padding:8px}
+.edit-bar,.edit-info,#swatches{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.edit-bar{padding:4px 0}
+.edit-info{color:#536b87;font-size:12px;gap:9px;padding:3px 0}
+#selection{color:#12376e}
+#review{margin-left:auto}
+#mode,#feedback{color:#895100}
+#palette{background:#f3f7fc;padding:6px;border-radius:9px}
+#swatches{overflow:auto;flex:1;flex-wrap:nowrap}
+#swatches>*{flex-shrink:0}
+#editTools :is(button,select,input),.edit-dialog :is(input,button,select),#cellMenu button{font:600 13px "Segoe UI","Yu Gothic UI",sans-serif;color:#173863;border:1px solid #ccd9ec;background:white;border-radius:7px;padding:5px 9px;height:32px;min-width:0}
+#editTools button,.edit-dialog button,#cellMenu button{cursor:pointer}
+#editTools button:hover,.edit-dialog button:hover,#cellMenu button:hover{background:#e7efff;border-color:#83a9ee}
+#editTools button:disabled,.edit-dialog button:disabled{opacity:.48;cursor:default}
+#editTools button.on,#editTools [data-cmd=cycle],#commitPreview,.edit-dialog .primary{background:#2563eb!important;color:white}
+#editTools [data-cmd=save]{display:none}
+.planning #editTools [data-cmd=save]{display:inline-block}
+#editTools .edit-info button{height:23px;padding:0 9px;font-size:16px}
+#findOp{margin-left:auto;max-width:155px}
+#btnSaveMonth.has-changes{box-shadow:0 0 0 3px #f7bf46}
+.planner-wrap{max-height:70vh;border-radius:10px}
+.planner-table{--group:76px;--name:192px;--row:38px;--fs:14px;width:100%;min-width:calc(var(--group) + var(--name) + 31 * 32px);table-layout:fixed}
+.planner-table[data-density="0"]{--row:29px;--fs:13px}
+.planner-table[data-density="2"]{--row:48px;--fs:16px;--name:215px}
+.planner-table th{padding:4px 0;letter-spacing:0}
+.planner-table th small{display:block;font-size:10px}
+.planner-table .group-sticky{width:var(--group);min-width:0;padding:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.planner-table .sticky-col.name-col{left:var(--group);width:var(--name);min-width:0;padding:1px 6px}
+.planner-table thead .sticky-col{z-index:5}
+.planner-table .operator-name,.planner-table .operator-meta{font-size:13px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.planner-table .operator-meta{margin:0;font-size:11px;line-height:13px}
+.planner-table .group-row td{padding:3px 9px;font-size:12px;position:static}
+.planner-table .day-cell{min-width:0;position:relative}
+.planner-table .plan-cell{width:100%;min-width:0;min-height:0;height:var(--row);display:block;font-size:var(--fs);padding:0 1px;cursor:cell;text-overflow:ellipsis}
+.planner-table.color .plan-cell:not(.external,.cell-off,.cell-trainee,.cell-yukyu,.cell-absence,.cell-shukkin){background:var(--tint)}
+.planner-table .axis .sticky-col,.planner-table th.axis,.planner-table th.today{background:#dfeaff;color:#174db2}
+.planner-table .week-start{border-left:2px solid #bfd2eb}
+.plan-cell.modified{border-bottom:3px solid #2563eb}
+.plan-cell.invalid{color:#a12e09;text-decoration:underline wavy}
+.plan-cell.range{box-shadow:inset 0 0 0 30px #2563eb22;outline:1px solid #83a9ee;outline-offset:-1px}
+.plan-cell:focus,.plan-cell.cell-selected{outline:2px solid #2563eb;outline-offset:-2px}
+.grip{position:absolute;bottom:0;right:0;background:#175ce4;border:1px solid white;width:10px;height:10px;cursor:crosshair;z-index:1}
+.ghost{position:absolute;inset:0;pointer-events:none;background:#d8edff;outline:1px dashed #2563eb;display:grid;place-items:center;font:600 13px Segoe UI}
+.planning .header-bar,.planning .page-shell>:not(.planner-card),.planning .planner-head{display:none}
+.planning .planner-card{height:calc(100vh - 16px);display:flex;flex-direction:column}
+.planning .planner-wrap{max-height:none;flex:1}
+.planner-table tfoot{position:sticky;bottom:0;z-index:3;background:#eaf1ff;text-align:center;font-size:12px}
+.planner-table tfoot th{position:sticky;left:0;background:#eaf1ff;padding:2px}
+.planner-table tfoot td{background:#f3f7fd}
+#cellMenu{position:fixed;display:grid;padding:6px;z-index:100;background:white;box-shadow:0 6px 30px #10294a33;border:1px solid #d9e3ef;border-radius:10px;max-height:95vh;overflow:auto}
+#cellMenu button{border:none;text-align:left}
+.edit-dialog{max-width:94vw;width:920px;max-height:90vh;padding:20px}
+.edit-dialog h2{margin:0 auto 0 0;font-size:20px}
+.edit-dialog .edit-bar{gap:9px}
+.preview{overflow:auto;max-height:52vh;margin:12px 0}
+.preview table{border-collapse:separate;border-spacing:2px;white-space:nowrap;font-size:13px}
+.preview td,.preview th{padding:5px 8px;background:#eff4fc;text-align:center}
+.preview th{position:sticky;left:0;background:#e0eaf9}
+.preview thead th{top:0;z-index:1}
+@media(max-width:1580px){.planner-table{--name:164px;--group:64px}.planner-head p{max-width:54vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#editTools :is(button,input,select){font-size:12px;padding:4px 6px}}
+
+#cycleWizard label{font-size:13px;color:#425b79;display:inline-flex;align-items:center;gap:6px}
+#cycleWizard input[type=number]{width:72px}
+#cycleWizard input[type=checkbox]{height:17px}
+#steps,#targets{max-height:24vh;overflow:auto;background:#f1f6ff;border-radius:10px;padding:5px 12px;margin:8px 0}
+#steps:empty{display:none}
+#targets{display:flex;flex-wrap:wrap;gap:8px 18px;max-height:12vh}
+#steps strong{cursor:grab;color:#31588a}
+#steps select{flex:1}
+#wizardNote{color:#804100;font-size:14px}
+#cycleWizard small{color:#556b84}
+#cycleWizard .primary,#commitPreview{padding:6px 18px;height:38px}
+#cycleWizard .primary{float:right}
+.planner-card:has(.modified) + .workspace-grid #selectedDetailHost{opacity:.73}
+
+
+@media(min-width:1200px) and (max-width:1450px){
+ .toolbar-grid .field span{letter-spacing:0;font-size:11px;overflow-wrap:anywhere}
+ .toolbar-grid input,.toolbar-grid select,.toolbar-actions .btn{padding:4px;font-size:12px}
+ .toolbar-card,.toolbar-grid,.toolbar-actions{gap:4px}
+ .toolbar-grid .field:nth-child(2){flex-basis:100px}
+ .toolbar-grid .field:last-child{flex-basis:85px}
+ .summary-grid{grid-template-columns:repeat(8,minmax(0,1fr));gap:5px}
+ .summary-card{padding:4px 6px}
+ .summary-card span{font-size:11px;letter-spacing:0}
+ .planner-table .plan-cell{font-size:12px;padding:0}
+ .planner-table{--name:152px;--group:58px}
+}
+.planner-table .plan-cell.long-code{font-size:11px;letter-spacing:-.3px}
+.planner-table .plan-cell.external{font-size:11px}
+.planner-table .plan-cell.external:focus{position:absolute;inset:0 auto auto 0;width:max(100%,135px);z-index:2}
+.planner-table td:nth-last-child(-n+4) .external:focus{left:auto;right:0}
+#editTools .edit-info{min-height:30px}
+#editTools [data-cmd=undo],#editTools [data-cmd=redo]{font-size:18px;padding-top:2px}
+#editTools .edit-info #feedback{max-width:50vw;overflow-wrap:anywhere}
+#plannerMeta{max-width:56vw;white-space:nowrap;overflow:auto}
+#localTotals{display:flex;align-items:center;gap:10px;overflow:auto;white-space:nowrap;padding:5px 0;color:#143970;font-size:13px}
+#localTotals span{padding:4px 9px;background:#eaf2ff;border-radius:6px}
+#localTotals select{height:27px}
+.planner-table tbody tr.axis .day-cell{border-bottom-color:#93baff}
+.planner-table .plan-cell.review-cell:not(.range){box-shadow:inset 0 -2px #c48814}
+.planner-table .plan-cell.external{cursor:pointer}
+#editTools [data-cmd=save].has-changes{background:#1552c4;color:white}
+.planning #notice:not(.hidden){display:block}
+.planning:has(#notice:not(.hidden)) .planner-card{height:calc(100vh - 84px)}
+
+.toolbar-grid .month-step{background:#edf4ff;color:#12376e;font-size:21px;border:0;border-radius:7px;cursor:pointer;height:38px;width:24px;flex:none}
+.toolbar-grid .field:has(#monthPicker){flex-basis:175px}
+.toolbar-grid .field:has(#dayPicker){flex-basis:96px}
+.toolbar-grid .field:has(#resolutionPicker){flex-basis:165px}
+.toolbar-grid .month-step:hover{background:#dceaff}
+#dailyHint{padding:10px;background:#fff4d9;color:#674900;border-radius:8px}
+@media(max-width:1450px){.toolbar-grid .month-step{display:none}}
