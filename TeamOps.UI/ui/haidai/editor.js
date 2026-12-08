@@ -96,6 +96,9 @@ const planner = (() => {
         table.addEventListener("paste",e=>{if(e.target.matches(".plan-cell")){e.preventDefault();paste(e.clipboardData.getData("text/plain"),e.target)}});
         table.addEventListener("copy",e=>{if(!editing&&selected.size){e.preventDefault();e.clipboardData.setData("text/plain",copyText())}});
         document.addEventListener("keydown",keys);
+        document.addEventListener("pointerdown",e=>{
+            if(!e.target.closest("#shortcutHelp"))$("shortcutHelp")?.dismiss();
+        });
         table.addEventListener("contextmenu",menu);
         document.addEventListener("mousedown",e=>{if(!e.target.closest("#cellMenu"))$("cellMenu")?.remove()});
         $("editTools").onclick=e=>{const b=e.target.closest("[data-cmd]");if(b)command(b.dataset.cmd)};
@@ -286,6 +289,12 @@ const planner = (() => {
     function keys(e){
         if(!current||current!==state.monthPlan||e.isComposing||document.querySelector("dialog[open]")||state.movementDraft||saving)return;
         const k=e.key.toLowerCase(),ctrl=e.ctrlKey||e.metaKey;
+        if(k==="escape" && $("shortcutList") && !$("shortcutList").hidden){
+            e.preventDefault();
+            if($("shortcutList").contains(document.activeElement))$("shortcutHelp").firstElementChild.focus();
+            $("shortcutHelp").dismiss();
+            return;
+        }
         if(k==="escape"){
             if(editing){apply([[editing,initial]]);editing=null}
             cancelDrag();brush=null;$("cellMenu")?.remove();status();return
@@ -317,6 +326,49 @@ const planner = (() => {
         if(box.top<w.top+48||box.bottom>w.bottom-60||box.left<table.rows[0].cells[1].getBoundingClientRect().right||box.right>w.right-18)
             next.scrollIntoView({block:"center",inline:"center"})
     }
+    function shortcutHelp(){
+        const host=document.createElement("div");
+        host.id="shortcutHelp";
+        const title=t("Atalhos da grade","配置表のショートカット");
+        const items=[
+            ["← ↑ ↓ →","Navegar","移動"],
+            ["Shift + "+t("setas / clique","矢印・クリック"),"Ampliar seleção","範囲選択"],
+            ["Ctrl + "+t("clique","クリック"),"Selecionar células avulsas","複数選択"],
+            ["Enter","Avançar uma linha","次の行"],
+            ["Tab / Shift + Tab","Avançar / voltar um dia","翌日・前日"],
+            ["F2","Editar ou escolher local Relief","編集・応援先選択"],
+            ["Ctrl + C / V","Copiar / colar","コピー・貼り付け"],
+            ["Ctrl + R / D","Preencher à direita / abaixo","右・下に入力"],
+            ["Delete / Backspace","Limpar seleção","選択範囲をクリア"],
+            ["Ctrl + Z","Desfazer","元に戻す"],
+            ["Ctrl + Y / Ctrl + Shift + Z","Refazer","やり直し"],
+            ["Ctrl + S","Salvar mês","月間保存"],
+            ["F11","Alternar modo de foco","集中表示の切替"],
+            ["Esc","Cancelar ou sair da paleta","キャンセル・入力終了"]
+        ];
+        host.innerHTML=`<button type="button" aria-label="${title}" aria-expanded="false" aria-controls="shortcutList">?</button>
+            <div id="shortcutList" hidden role="region" aria-label="${title}" tabindex="0">
+            <strong>${title}</strong>${items.map(([key,pt,ja])=>`<div><kbd>${key}</kbd><span>${t(pt,ja)}</span></div>`).join("")}</div>`;
+        $("editTools").querySelector(".edit-info").append(host);
+        const button=host.firstElementChild, panel=host.lastElementChild;
+        let pinned=false;
+        function show(open){
+            button.setAttribute("aria-expanded",String(open));
+            panel.hidden=!open;
+            if(!open){pinned=false;return}
+            const rect=button.getBoundingClientRect();
+            const above=rect.top>innerHeight-rect.bottom;
+            panel.style.bottom=above?"100%":"auto";
+            panel.style.top=above?"auto":"100%";
+            panel.style.maxHeight=Math.max(80,(above?rect.top:innerHeight-rect.bottom)-14)+"px";
+        }
+        host.onmouseenter=()=>show(true);
+        host.onmouseleave=()=>{if(!pinned&&!panel.contains(document.activeElement))show(false)};
+        button.onfocus=()=>show(true);
+        button.onclick=()=>{pinned=!pinned;show(pinned)};
+        host.onfocusout=e=>{if(!host.contains(e.relatedTarget))show(false)};
+        host.dismiss=()=>show(false);
+    }
     function tools(){
         const b=btn;
         if(state.locale==="ja-JP"){
@@ -340,6 +392,7 @@ const planner = (() => {
         ${b("colors",t("Cores","色"))}${b("focus",t("Foco","集中")+" F11")}${b("save",t("Salvar","保存"))}</div>
         <div id="palette" class="edit-bar" hidden><input id="findLocal" type="search" placeholder="${t("Buscar local","場所検索")}">${b("stop",t("Selecionar","選択"))}${b("erase",t("Borracha","消しゴム"))}<div id="swatches"></div></div>
         <div class="edit-info"><strong id="selection"></strong><span id="mode"></span><span id="feedback" role="status"></span><span id="review"></span>${b("prev","‹",t("Anterior","前"))}${b("next","›",t("Próxima","次"))}</div>`;
+        shortcutHelp();
         $("findOp").oninput=$("quick").onchange=filter;
         $("findLocal").oninput=swatches;
         $("density").value=pref("density")||"1";

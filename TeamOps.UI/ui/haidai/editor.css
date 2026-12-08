@@ -122,3 +122,12 @@
 .toolbar-grid .month-step:hover{background:#dceaff}
 #dailyHint{padding:10px;background:#fff4d9;color:#674900;border-radius:8px}
 @media(max-width:1450px){.toolbar-grid .month-step{display:none}}
+#shortcutHelp{position:relative;flex:none}
+#editTools #shortcutHelp button{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:50%;background:#2563eb;color:white;font:bold 16px/1 "Segoe UI",sans-serif}
+#editTools #shortcutHelp button:is(:hover,[aria-expanded=true]){background:#12376e}
+#shortcutHelp button:focus-visible{outline:3px solid #91b9ff;outline-offset:2px}
+#shortcutList{position:absolute;right:0;z-index:20;width:min(430px,90vw);overflow:auto;overscroll-behavior:contain;background:white;border:1px solid #d9e3ef;border-radius:12px;padding:12px 15px;color:#162538;box-shadow:0 10px 32px #12376e30;font-size:13px}
+#shortcutList strong{display:block;color:#12376e;font-size:15px;margin-bottom:7px}
+#shortcutList div{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:4px 0;border-top:1px solid #edf3fb}
+#shortcutList kbd{font:600 12px "Segoe UI",sans-serif;color:#174ba5;background:#e7efff;border-radius:4px;padding:2px 6px}
+#shortcutList span{text-align:right}
