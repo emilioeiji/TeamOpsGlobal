@@ -147,6 +147,32 @@ public sealed class ReliefAndAttendanceTests
     }
 
     [Fact]
+    public void AssignedRolesCountWithoutClockInAndEmptyCellsDoNotEnterAttendance()
+    {
+        using var db = new DatabaseTestContext();
+        using var conn = db.Factory.CreateOpenConnection();
+        var sector = conn.QuerySingle<int>("SELECT Id FROM Sectors WHERE Code='APL'");
+        conn.Execute("""
+            INSERT OR IGNORE INTO Shifts(Id,NamePt,NameJp) VALUES(2,'Noite','夜勤');
+            UPDATE Shifts SET NamePt='Noite' WHERE Id=2;
+            INSERT OR IGNORE INTO Groups(Id,NamePt,NameJp) VALUES(1,'Grupo','組');
+            INSERT INTO Operators(CodigoFJ,NameRomanji,NameNihongo,ShiftId,GroupId,SectorId,StartDate)
+              VALUES('D','D','D',2,1,@sector,'2020-01-01');
+            INSERT INTO HaidaiAssignments(ScheduleDate,ShiftId,SectorId,OperatorCodigoFJ,AssignmentCode,AvailabilityStatus)
+              VALUES('2025-11-03',2,@sector,'D','GL','Escalado'),
+                    ('2025-11-04',2,@sector,'D','KL','Escalado'),
+                    ('2025-11-05',2,@sector,'D','CM','Escalado'),
+                    ('2025-11-06',2,@sector,'D','','Escalado'),
+                    ('2025-11-07',2,@sector,'D','GL','Falta');
+            """, new { sector });
+        var report = new OperatorManagerReportService(db.Factory, [sector])
+            .GetPresenceReport(new("2025-11-03", "2025-11-07", 2, sector, 0, "", ""));
+        var row = Assert.Single(report.Rows);
+        Assert.Equal((4, 3, 1, 75d), (row.ScheduledDaysWithoutSunday, row.PresentDays,
+            row.AbsencesWithoutSunday, row.PresencePercentWithSunday));
+    }
+
+    [Fact]
     public void SundayAbsencesAndWorkedHoursUseOperationalDates()
     {
         using var db = new DatabaseTestContext();
@@ -197,7 +223,7 @@ public sealed class ReliefAndAttendanceTests
             """, new { sector });
         var timed = Report().Rows.Single(r => r.CodigoFJ == "F");
         Assert.Equal(180, timed.PartialMinutes);
-        Assert.Equal(2, timed.PresentDays);
+        Assert.Equal(0, timed.PresentDays);
         Assert.Equal(AttendanceMinutes.Percent(timed.ExpectedMinutes/2 - 180, timed.ExpectedMinutes), timed.PresencePercentWithSunday);
         conn.Execute("DELETE FROM HaidaiAssignments WHERE OperatorCodigoFJ='F'");
         var pendingOnly = Report().Rows.Single(row => row.CodigoFJ == "F");

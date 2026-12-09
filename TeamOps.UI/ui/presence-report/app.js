@@ -451,8 +451,8 @@ function calculateAbsenceRate(summary) {
         return 0;
     }
 
-    const present = Number(summary.presentDays || 0);
-    return Math.max(0, ((scheduled - present) / scheduled) * 100);
+    const absences = Number(summary.absencesWithoutSunday || 0);
+    return (absences / scheduled) * 100;
 }
 
 function switchView(view) {

@@ -1286,7 +1286,7 @@ namespace TeamOps.UI.Services
                 presencePercentWithSunday)
             {
                 ExpectedMinutes = expected, WorkedMinutes = worked,
-                ActualMinutes = dayList.Where(d => d.CountsTowardPresence).Sum(d => d.Minutes.Worked),
+                ActualMinutes = dayList.Where(d => d.StatusKey != AttendanceStatusKeys.Yukyu).Sum(d => d.Minutes.Worked),
                 RegularExpectedMinutes = expectedRegular, RegularWorkedMinutes = workedRegular,
                 PartialMinutes = dayList.Where(d => d.Late || d.Early)
                     .Sum(d => d.Minutes.Expected - d.Minutes.Worked)
@@ -2093,7 +2093,9 @@ namespace TeamOps.UI.Services
                     ? schedule.AssignmentCode
                     : movement?.AssignmentCode ?? string.Empty;
                 var date = DateTime.ParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-                var scheduled = IsScheduledDay(schedule) || statusKey == AttendanceStatusKeys.Falta;
+                var assigned = IsScheduledDay(schedule);
+                var scheduled = assigned || statusKey == AttendanceStatusKeys.Falta
+                    || (schedule != null && statusKey is (AttendanceStatusKeys.Yukyu or AttendanceStatusKeys.Late or AttendanceStatusKeys.EarlyLeave));
                 var countsTowardCoverage = scheduled && statusKey != AttendanceStatusKeys.Falta;
                 var events = movement?.Events ?? [];
                 var late = statusKey == AttendanceStatusKeys.Late || events.Any(e => e.MovementType == "late");
@@ -2116,11 +2118,10 @@ namespace TeamOps.UI.Services
                             || (early && !departure.HasValue));
                 }
                 var countsAsScheduled = scheduled && date <= DateTime.Today && (date < DateTime.Today || minutes.Expected > 0);
-                var confirmed = presence != null || late || early;
-                if (scheduled && !confirmed && statusKey != AttendanceStatusKeys.Yukyu)
-                    minutes = minutes with { Worked = 0 };
-                var countsTowardPresence = countsAsScheduled && countsTowardCoverage && statusKey != AttendanceStatusKeys.Yukyu
-                    && confirmed;
+                var ordinaryDay = statusKey is AttendanceStatusKeys.Scheduled or AttendanceStatusKeys.Present;
+                var countsTowardPresence = countsAsScheduled && assigned && ordinaryDay && !late && !early;
+                if (countsTowardPresence)
+                    statusKey = AttendanceStatusKeys.Present;
 
                 map[day] = new OperatorManagerAttendanceDaySummary(
                     day,
@@ -2162,7 +2163,7 @@ namespace TeamOps.UI.Services
                 return AttendanceStatusKeys.EarlyLeave;
             }
 
-            if (todoke?.MotiveId == 1
+            if (todoke?.MotiveId == 1 || schedule?.AssignmentCode?.Trim() == "有"
                 || string.Equals(schedule?.AvailabilityStatus, "Yukyu", StringComparison.OrdinalIgnoreCase))
             {
                 return AttendanceStatusKeys.Yukyu;
@@ -2194,10 +2195,9 @@ namespace TeamOps.UI.Services
         private static bool IsScheduledDay(OperatorManagerScheduleRow? schedule)
         {
             return schedule != null
-                && !IsOffDay(schedule)
+                && schedule.IsLineupActive && !IsOffDay(schedule)
                 && (!string.IsNullOrWhiteSpace(schedule.AssignmentCode)
-                    || schedule.LocalId > 0
-                    || !string.IsNullOrWhiteSpace(schedule.AvailabilityStatus));
+                    || schedule.LocalId > 0);
         }
 
         private static string ResolveDisplayStatus(string statusKey)
