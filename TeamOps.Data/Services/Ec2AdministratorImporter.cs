@@ -1458,9 +1458,15 @@ namespace TeamOps.Services
 
         private static bool TryDetectArea(IReadOnlyList<string> columns, out string area)
         {
+            const string areaPrefix = "N_";
             foreach (var column in columns)
             {
                 var value = (column ?? string.Empty).Trim();
+                if (value.StartsWith(areaPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = value[areaPrefix.Length..].TrimStart();
+                }
+
                 if (Regex.IsMatch(value, @"^\u30A8\u30EA\u30A2\s*\d+", RegexOptions.IgnoreCase)
                     || Regex.IsMatch(value, @"^area\s*\d+", RegexOptions.IgnoreCase))
                 {
